@@ -30,7 +30,7 @@ On first launch, enter your **Base URL**, **API Key**, and **Model**. The API ke
 
 Enter the API root, not the full `/chat/completions` URL: Quill appends `chat/completions` to the configured path. A provider-specific path is supported; it does not have to end in `/v1`.
 
-Quill uses non-streaming **Chat Completions** and expects text in `choices[0].message.content`. It sends `temperature` with each request. Model and parameter support varies by provider; an OpenAI-compatible endpoint does not guarantee that every model or API feature is supported.
+Quill uses non-streaming **Chat Completions** and expects text in `choices[0].message.content`. It sends `temperature` with each request unless you set `"temperature": null` in Additional Params. Model and parameter support varies by provider; an OpenAI-compatible endpoint does not guarantee that every model or API feature is supported.
 
 ## ✨ Usage
 
@@ -58,6 +58,7 @@ For another target language, submit a custom instruction such as “Translate in
 |----------|--------|
 | `Ctrl+Space` | Open the popup for selected text; customizable |
 | `Ctrl+Shift+Space` | Quick Repeat; customizable and optional |
+| Shortcut twice (within 3 s) while working | Cancel the in-progress AI request immediately |
 | `Enter` or `Ctrl+Enter` | Send while typing in the instruction box |
 | `Shift+Enter` | Insert a newline in the instruction box |
 | `Esc` | Close the popup |
@@ -161,24 +162,24 @@ Some applications block synthetic copy/paste or require matching privilege level
 
 ### API Request Fails
 
-Verify the provider's Base URL, model ID, authentication, quota, and accepted parameters. The Base URL must be HTTP(S) without embedded credentials, query parameters, or fragments. Do not add `/chat/completions` yourself. Remove unsupported Additional Params and check whether the model accepts `temperature`.
+Verify the provider's Base URL, model ID, authentication, quota, **Timeout** setting, and accepted parameters. The Base URL must be HTTP(S) without embedded credentials, query parameters, or fragments. Do not add `/chat/completions` yourself. Remove unsupported Additional Params, or set `"temperature": null` if the model rejects `temperature`. If a request stalls, cancel it from the tray menu or by pressing a Quill shortcut twice within 3 seconds.
 
 ### Response Is Not Pasted
 
 The target must allow pasting into the selected field. Return to the original window with the original text selected. For read-only text or a failed replacement, use **Copy Last Response** from the Quill tray menu to paste the latest result elsewhere. Quill keeps that result in memory until the next response or until you quit.
 
-### Failure After a Notification Sound
+### Local Diagnostics
 
-The reported intermittent symptom is still under investigation. Since v1.0.12, local diagnostics help distinguish shortcut receipt, selection-copy timeout, an AI request, and an open error dialog.
+Local diagnostics help distinguish shortcut receipt, selection-copy timeout, AI requests, cancellations, and response-recovery dialogs. Transient API and copy errors use non-blocking tray notifications instead of modal dialogs when the tray icon is visible.
 
-Open `%LOCALAPPDATA%\Quill\logs\events.log`. Records contain fixed event names, counts, flags, and redacted code locations. Selected text, prompts, API responses, and credentials are excluded. Logs rotate at 256 KiB and keep two backups; Quill does not upload them.
+Open `%LOCALAPPDATA%\Quill\logs\events.log`. Records contain fixed event names, counts, flags, status codes, and redacted code locations. Selected text, prompts, API responses, and credentials are excluded. Logs rotate at 256 KiB and keep two backups; Quill does not upload them.
 
-Useful events include `hotkey.received`, `selection.copy_timed_out`, `ai.started`, `ai.completed`, `replacement.sent`, `dialog.opened`, and `dialog.closed`. `replacement.sent` confirms that Windows accepted the paste input. Check the target application to confirm that the text changed. `ui.popup_shown` measures the window opening, and `ui.preview_updated` measures the preview separately. When reporting a failure, include the Quill version, affected application, failed step, and relevant event sequence.
+Useful events include `hotkey.received`, `selection.copy_timed_out`, `ai.started`, `ai.cancelled`, `ai.completed` (with `status_code`, `timed_out`, and `cancelled` flags), `replacement.sent`, `dialog.opened`, and `dialog.closed`. `replacement.sent` confirms that Windows accepted the paste input. Check the target application to confirm that the text changed. `ui.popup_shown` measures the window opening, and `ui.preview_updated` measures the preview separately. When reporting a failure, include the Quill version, affected application, failed step, and relevant event sequence.
 
 ### Known Limitations
 
-- Clipboard restoration during selection capture preserves **plain text only**. Previously copied formatting and images may be lost from the clipboard. After sending paste input, Quill leaves the generated text on the clipboard so a slow application can still read it.
-- Quill blocks simulated copy and paste in recognized Windows terminal windows, where Ctrl+C can interrupt a running command.
+- Clipboard restoration during selection capture preserves **plain text only**. Previously copied formatting and images may be lost from the clipboard. Internal clipboard markers and restoration writes are excluded from Windows Clipboard History (`Win+V`) and Cloud Clipboard. After sending paste input, Quill leaves the generated text on the clipboard so a slow application can still read it.
+- Quill blocks simulated copy and paste in recognized Windows terminal windows (`Command Prompt`, `Windows Terminal`, `mintty`, `ConEmu`, `WezTerm`, `Alacritty`, and `Ghostty`), where Ctrl+C can interrupt a running command.
 - Settings and prompts are saved to separate files. Abrupt termination between writes can leave only part of a settings change saved.
 - Application compatibility, Korean IME, multi-monitor behavior, and login-time shortcuts require manual checks in the target environment. Passing automated tests does not establish compatibility with every application.
 
@@ -189,8 +190,8 @@ See [Building Quill for Windows](build_instructions.md) for environment setup, r
 | Path | Purpose |
 |------|---------|
 | `main.py` | Entry point, instance lock, and diagnostics setup |
-| `app/` | App lifecycle, Windows hotkey registration, clipboard workers, and tray |
-| `core/` | API client, ChatML parser, settings, prompts, DPAPI, storage, and diagnostics |
+| `app/` | App lifecycle, native Windows hotkeys, input, clipboard, workers, and tray |
+| `core/` | API client, ChatML parser, settings, prompts, DPAPI, paths, storage, and diagnostics |
 | `ui/` | Onboarding, popup, Settings, hidden-window preparation, and styles |
 | `resources/` | Default prompts and icons |
 | `tests/` | Core, input, UI, native Windows, and lifecycle regression coverage |

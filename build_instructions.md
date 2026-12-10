@@ -52,6 +52,8 @@ Record which checks were completed and which remain pending. Mark a candidate as
 - Change the foreground window or selected text before the response is applied: the source checks should block replacement and make the response available for manual copying.
 - Test Korean IME, multiline text, and multi-monitor/taskbar placement.
 - Check timeout/authentication failures and confirm a later request can be attempted.
+- Cancel an in-progress request from the tray menu and by pressing a shortcut twice within 3 seconds; confirm Quill returns to idle immediately and ignores late responses.
+- Confirm internal clipboard markers do not appear in Windows Clipboard History (`Win+V`).
 - Quit during a request and confirm that the process exits cleanly and releases its shortcuts.
 - Launch through the Startup shortcut and verify shortcut registration.
 - Reboot or sign out/in, then test `Ctrl+Space` immediately after login. Launching a shortcut in an existing session does not replace this check.
