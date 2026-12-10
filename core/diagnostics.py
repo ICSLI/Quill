@@ -42,15 +42,20 @@ def setup_diagnostics(directory=None):
         pass
 
 
-def record_exception(event, tb):
-    # Exception messages may contain API responses. Keep only code locations.
+def record_exception(event, tb, *, exc_type=None):
+    # Exception messages may contain API responses. Keep only code locations and type name.
     frames = traceback.extract_tb(tb)[-20:]
-    _logger.error(json.dumps({'event': event,
-                              'frames': [{'file': Path(frame.filename).name,
-                                          'function': frame.name, 'line': frame.lineno}
-                                         for frame in frames]}))
+    payload = {
+        'event': event,
+        'frames': [{'file': Path(frame.filename).name,
+                    'function': frame.name, 'line': frame.lineno}
+                   for frame in frames],
+    }
+    if isinstance(exc_type, type) and issubclass(exc_type, BaseException):
+        payload['type'] = exc_type.__name__
+    _logger.error(json.dumps(payload))
 
 
 def report_unhandled(exc_type, exc_value, tb):
-    record_exception('python.unhandled', tb)
+    record_exception('python.unhandled', tb, exc_type=exc_type)
     sys.__excepthook__(exc_type, exc_value, tb)

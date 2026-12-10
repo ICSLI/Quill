@@ -62,8 +62,8 @@ QPushButton#sendButton:hover {
     border-color: #005a9e;
 }
 
-/* 텍스트 입력 필드 */
-QLineEdit, QTextEdit, QPlainTextEdit {
+/* 텍스트 및 숫자 입력 필드 */
+QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox {
     background-color: #2d2d30;
     border: 1px solid #3e3e42;
     border-radius: 4px;
@@ -73,8 +73,47 @@ QLineEdit, QTextEdit, QPlainTextEdit {
     selection-color: #ffffff;
 }
 
-QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus {
+QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {
     border-color: #007acc;
+}
+
+QSpinBox::up-button, QSpinBox::down-button,
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    background-color: #3e3e42;
+    border: none;
+    width: 18px;
+}
+
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-position: top right;
+    border-top-right-radius: 3px;
+}
+
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-position: bottom right;
+    border-bottom-right-radius: 3px;
+}
+
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {
+    background-color: #007acc;
+}
+
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-bottom: 5px solid #d4d4d4;
+}
+
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid #d4d4d4;
 }
 
 /* 텍스트 입력 필드 읽기 전용 */
@@ -89,36 +128,12 @@ QTextEdit::corner {
     border: none;
 }
 
-/* 리스트 위젯 */
-QListWidget {
-    background-color: #2d2d30;
-    border: 1px solid #3e3e42;
-    border-radius: 4px;
-    padding: 4px;
-    color: #d4d4d4;
-    outline: none;
-}
-
-QListWidget::item {
-    padding: 6px;
-    border-radius: 3px;
-}
-
-QListWidget::item:selected {
-    background-color: #007acc;
-    color: #ffffff;
-}
-
-QListWidget::item:hover {
-    background-color: #3e3e42;
-}
-
 /* 콤보박스 */
 QComboBox {
     background-color: #2d2d30;
     border: 1px solid #3e3e42;
     border-radius: 4px;
-    padding: 6px;
+    padding: 6px 24px 6px 8px;
     color: #d4d4d4;
 }
 
@@ -131,8 +146,18 @@ QComboBox:focus {
 }
 
 QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 22px;
+    border-left: 1px solid #3e3e42;
+}
+
+QComboBox::down-arrow {
     width: 0;
-    border: none;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid #d4d4d4;
 }
 
 QComboBox QAbstractItemView {

@@ -6,7 +6,8 @@ import ctypes
 INPUT_KEYBOARD = 1
 KEYEVENTF_EXTENDEDKEY = 1
 KEYEVENTF_KEYUP = 2
-VK_CONTROL = 0x11
+VK_LCONTROL = 0xA2
+MAPVK_VK_TO_VSC = 0
 
 
 def _input_type(ulong_ptr):
@@ -42,6 +43,8 @@ def _user32():
     api = ctypes.WinDLL('user32', use_last_error=True)
     api.SendInput.argtypes = [ctypes.c_uint32, ctypes.POINTER(INPUT), ctypes.c_int]
     api.SendInput.restype = ctypes.c_uint32
+    api.MapVirtualKeyW.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    api.MapVirtualKeyW.restype = ctypes.c_uint32
     return api
 
 
@@ -49,11 +52,22 @@ class WindowsKeyboard:
     def __init__(self, api=None):
         self._api = api if api is not None else _user32()
 
+    def _scan_code(self, vk: int) -> int:
+        mapper = getattr(self._api, 'MapVirtualKeyW', None)
+        if mapper is None:
+            return 0
+        try:
+            code = mapper(vk, MAPVK_VK_TO_VSC)
+        except Exception:
+            return 0
+        return code if isinstance(code, int) and 0 <= code <= 0xFFFF else 0
+
     def _send(self, events):
         inputs = (INPUT * len(events))()
         for entry, (vk, flags) in zip(inputs, events):
             entry.type = INPUT_KEYBOARD
             entry.ki.wVk = vk
+            entry.ki.wScan = self._scan_code(vk)
             entry.ki.dwFlags = flags
         sent = self._api.SendInput(len(inputs), inputs, ctypes.sizeof(INPUT))
         if sent != len(inputs):
@@ -74,13 +88,13 @@ class WindowsKeyboard:
             raise ValueError('Only clipboard copy and paste shortcuts are supported.')
         vk = ord(key.upper())
         try:
-            self._send([(VK_CONTROL, 0), (vk, 0),
-                        (vk, KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP)])
+            self._send([(VK_LCONTROL, 0), (vk, 0),
+                        (vk, KEYEVENTF_KEYUP), (VK_LCONTROL, KEYEVENTF_KEYUP)])
         except Exception:
             # A partial SendInput may leave Control or the letter held down.
             # Attempt key-up events even when Windows rejects the original batch.
             try:
-                self._send([(vk, KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP)])
+                self._send([(vk, KEYEVENTF_KEYUP), (VK_LCONTROL, KEYEVENTF_KEYUP)])
             except Exception:
                 pass
             raise

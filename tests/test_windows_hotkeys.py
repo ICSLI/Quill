@@ -9,12 +9,11 @@ import textwrap
 import unittest
 from unittest.mock import Mock, patch
 
-from pynput import keyboard
 from app import windows_hotkeys as native
 
 
 def chord(value):
-    return frozenset(keyboard.HotKey.parse(value))
+    return native.parse_chord(value)
 
 
 class WindowsHotkeyTests(unittest.TestCase):
@@ -80,7 +79,7 @@ class WindowsHotkeyTests(unittest.TestCase):
         self.dispatch(native.WM_HOTKEY, self.backend._registrations[(2, 32)])
         self.quick.assert_called_once()
 
-    def test_stop_releases_os_registration_and_ignores_queued_messages(self):
+    def test_stop_releases_os_registration_and_recycles_ids(self):
         self.backend.set_bindings({chord('<ctrl>+<space>'): self.main})
         identifier = self.backend._registrations[(2, 32)]
         self.backend.stop()
@@ -88,6 +87,9 @@ class WindowsHotkeyTests(unittest.TestCase):
         self.api.UnregisterHotKey.assert_called_once_with(None, identifier)
         self.assertEqual(self.dispatch(native.WM_HOTKEY, identifier), (False, 0))
         self.main.assert_not_called()
+        # Re-registering after stop should reuse freed hotkey IDs.
+        self.backend.set_bindings({chord('<ctrl>+<space>'): self.main})
+        self.assertEqual(self.backend._registrations[(2, 32)], identifier)
 
     def test_printable_key_mapping_and_equivalent_chord_detection(self):
         self.assertEqual(native.shortcut_spec(chord('<ctrl>+a'), self.api), (2, 65))
@@ -115,12 +117,11 @@ class WindowsHotkeyTests(unittest.TestCase):
             import ctypes
             from ctypes import wintypes
             from PySide6.QtCore import QCoreApplication, QTimer
-            from pynput import keyboard
-            from app.windows_hotkeys import WindowsHotkeys, WM_HOTKEY
+            from app.windows_hotkeys import WindowsHotkeys, WM_HOTKEY, parse_chord
             app = QCoreApplication([])
             observed = []
             backend = WindowsHotkeys()
-            keys = frozenset(keyboard.HotKey.parse('<ctrl>+<alt>+<shift>+<135>'))
+            keys = parse_chord('<ctrl>+<alt>+<shift>+<135>')
             def received():
                 observed.append(True)
                 app.quit()

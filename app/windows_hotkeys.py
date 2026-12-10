@@ -2,20 +2,54 @@
 
 import ctypes
 from ctypes import wintypes
-from itertools import count
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication
-from pynput import keyboard
 from core.diagnostics import record
 
 
+MOD_ALT = 1
+MOD_CONTROL = 2
+MOD_SHIFT = 4
+MOD_WIN = 8
 MOD_NOREPEAT = 0x4000
 WM_HOTKEY = 0x0312
-_ids = count(0x5100)
-_modifier_bits = {
-    keyboard.Key.alt: 1, keyboard.Key.ctrl: 2,
-    keyboard.Key.shift: 4, keyboard.Key.cmd: 8,
+
+_ID_START = 0x5100
+_ID_END = 0xBFFF
+_active_ids = set()
+
+_MODIFIER_ALIASES = {
+    'alt': 'alt',
+    'ctrl': 'ctrl', 'control': 'ctrl',
+    'shift': 'shift',
+    'cmd': 'cmd', 'win': 'cmd', 'super': 'cmd',
 }
+_MODIFIER_BITS = {
+    'alt': MOD_ALT, 'ctrl': MOD_CONTROL,
+    'shift': MOD_SHIFT, 'cmd': MOD_WIN,
+}
+_SPECIAL_VK = {
+    'backspace': 0x08, 'tab': 0x09, 'enter': 0x0D, 'return': 0x0D,
+    'pause': 0x13, 'caps_lock': 0x14, 'esc': 0x1B, 'escape': 0x1B,
+    'space': 0x20, 'page_up': 0x21, 'page_down': 0x22,
+    'end': 0x23, 'home': 0x24,
+    'left': 0x25, 'up': 0x26, 'right': 0x27, 'down': 0x28,
+    'print_screen': 0x2C, 'insert': 0x2D, 'delete': 0x2E,
+    'menu': 0x5D, 'num_lock': 0x90, 'scroll_lock': 0x91,
+    **{f'f{n}': 0x6F + n for n in range(1, 25)},
+}
+
+
+def _allocate_id():
+    for candidate in range(_ID_START, _ID_END + 1):
+        if candidate not in _active_ids:
+            _active_ids.add(candidate)
+            return candidate
+    raise RuntimeError('Windows hotkey identifiers exhausted. Restart Quill.')
+
+
+def _release_id(identifier):
+    _active_ids.discard(identifier)
 
 
 def _user32():
@@ -29,17 +63,55 @@ def _user32():
     return api
 
 
+def parse_chord(value: str):
+    """Parse a shortcut string like '<ctrl>+<space>' into a canonical token frozenset."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError('A main shortcut is required.')
+    parts = [part.strip() for part in value.split('+')]
+    if not parts or any(not part for part in parts):
+        raise ValueError('Invalid shortcut: ' + value)
+
+    tokens = []
+    for part in parts:
+        if part.startswith('<') and part.endswith('>'):
+            inner = part[1:-1].strip().lower()
+            if not inner:
+                raise ValueError('Invalid shortcut: ' + value)
+            if inner in _MODIFIER_ALIASES:
+                tokens.append(('mod', _MODIFIER_ALIASES[inner]))
+            elif inner in _SPECIAL_VK:
+                tokens.append(('vk', _SPECIAL_VK[inner]))
+            elif inner.isdigit():
+                tokens.append(('vk', int(inner)))
+            else:
+                raise ValueError('Invalid shortcut: ' + value)
+        elif len(part) == 1:
+            char = part.lower() if part.isalpha() else part
+            tokens.append(('char', char))
+        else:
+            raise ValueError('Invalid shortcut: ' + value)
+
+    chord = frozenset(tokens)
+    if len(chord) != len(tokens):
+        raise ValueError('A shortcut cannot contain the same key twice.')
+    modifiers = [token for token in chord if token[0] == 'mod']
+    keys = [token for token in chord if token[0] != 'mod']
+    if not modifiers or len(keys) != 1:
+        raise ValueError('Use at least one modifier and exactly one other key.')
+    return chord
+
+
 def shortcut_spec(chord, api=None):
-    """Resolve a chord without registering it, for validation before saving."""
+    """Resolve a parsed chord to Windows (modifiers, vk) without registering it."""
     modifiers, vk = 0, None
-    for key in chord:
-        if key in _modifier_bits:
-            modifiers |= _modifier_bits[key]
-        elif getattr(key, 'vk', None) is not None:
-            vk = key.vk
-        elif getattr(key, 'char', None) is not None:
+    for kind, value in chord:
+        if kind == 'mod':
+            modifiers |= _MODIFIER_BITS[value]
+        elif kind == 'vk':
+            vk = value
+        elif kind == 'char':
             try:
-                mapped = (api or _user32()).VkKeyScanW(key.char)
+                mapped = (api or _user32()).VkKeyScanW(value)
             except (TypeError, ValueError, ctypes.ArgumentError) as exc:
                 raise ValueError('The shortcut key is unavailable on this keyboard layout.') from exc
             if mapped == -1:
@@ -47,7 +119,7 @@ def shortcut_spec(chord, api=None):
             vk = mapped & 0xff
             # VkKeyScan uses shift/control/alt bits; RegisterHotKey uses alt/control/shift.
             state = (mapped >> 8) & 7
-            modifiers |= (4 if state & 1 else 0) | (2 if state & 2 else 0) | (1 if state & 4 else 0)
+            modifiers |= (MOD_SHIFT if state & 1 else 0) | (MOD_CONTROL if state & 2 else 0) | (MOD_ALT if state & 4 else 0)
     if vk is None or not 1 <= vk <= 254:
         raise ValueError('The shortcut needs a valid Windows key.')
     if vk == 0x7b:
@@ -86,11 +158,10 @@ class WindowsHotkeys(QAbstractNativeEventFilter):
         try:
             for spec in requested:
                 if spec not in self._registrations:
-                    identifier = next(_ids)
-                    if identifier > 0xBFFF:
-                        raise RuntimeError('Windows hotkey identifiers exhausted. Restart Quill.')
+                    identifier = _allocate_id()
                     modifiers, vk = spec
                     if not self._api.RegisterHotKey(None, identifier, modifiers | MOD_NOREPEAT, vk):
+                        _release_id(identifier)
                         error = ctypes.get_last_error()
                         raise RuntimeError(
                             f'Windows could not register a shortcut (error {error}). '
@@ -100,6 +171,7 @@ class WindowsHotkeys(QAbstractNativeEventFilter):
         except Exception:
             for identifier in added.values():
                 self._api.UnregisterHotKey(None, identifier)
+                _release_id(identifier)
             if not self._registrations:
                 self._app.removeNativeEventFilter(self)
                 self._installed = False
@@ -108,6 +180,7 @@ class WindowsHotkeys(QAbstractNativeEventFilter):
         for spec, identifier in self._registrations.items():
             if spec not in requested:
                 self._api.UnregisterHotKey(None, identifier)
+                _release_id(identifier)
         self._registrations = registrations
         self._callbacks = {registrations[spec]: callback for spec, callback in requested.items()}
         record('hotkeys.registered', count=len(self._callbacks))
@@ -127,6 +200,7 @@ class WindowsHotkeys(QAbstractNativeEventFilter):
         record('hotkeys.stopped', count=len(self._registrations))
         for identifier in self._registrations.values():
             self._api.UnregisterHotKey(None, identifier)
+            _release_id(identifier)
         self._registrations.clear()
         self._callbacks.clear()
         if self._installed:

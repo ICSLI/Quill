@@ -12,12 +12,15 @@ from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel,
     QLineEdit, QPushButton, QGroupBox, QFormLayout,
     QMessageBox, QTabWidget, QWidget, QComboBox,
-    QTextEdit, QCheckBox
+    QPlainTextEdit, QCheckBox, QSpinBox, QDoubleSpinBox
 )
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Signal, Qt
 
 from ui.styles import apply_dark_theme
-from core.ai_provider import validate_api_key, validate_api_url, RESERVED_PARAMS
+from core.ai_provider import (
+    DEFAULT_TIMEOUT, MAX_TIMEOUT, MIN_TIMEOUT,
+    RESERVED_PARAMS, validate_api_key, validate_api_url, validate_timeout,
+)
 from app.hotkey_manager import validate_hotkeys
 
 
@@ -33,12 +36,11 @@ def _api_origin(url):
 class HotkeyEdit(QLineEdit):
     """단축키 입력 위젯 - 직접 텍스트 입력"""
 
-    # pynput 특수 키 목록 (꺾쇠괄호 필요)
     SPECIAL_KEYS = {
         'space', 'enter', 'tab', 'esc', 'backspace', 'delete',
         'insert', 'home', 'end', 'page_up', 'page_down',
         'up', 'down', 'left', 'right',
-        'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12'
+        *(f'f{n}' for n in range(1, 25)),
     }
 
     def __init__(self, parent=None):
@@ -46,64 +48,40 @@ class HotkeyEdit(QLineEdit):
         self.setPlaceholderText("e.g., <ctrl>+<space>, <ctrl>+<shift>+a, <alt>+q")
 
     def get_key_sequence(self) -> str:
-        """
-        현재 키 시퀀스 반환 (pynput 형식으로 변환)
-
-        사용자 입력: <ctrl>+<q> 또는 <ctrl>+q
-        pynput 형식: <ctrl>+q (일반 문자는 꺾쇠괄호 제거)
-        """
+        """현재 키 시퀀스 반환 (정규화된 형식)"""
         user_input = self.text().strip()
         if not user_input:
             return ""
 
-        # '+' 기준으로 분리
         parts = user_input.split('+')
         converted_parts = []
 
         for part in parts:
             part = part.strip()
-
-            # 꺾쇠괄호 제거
             if part.startswith('<') and part.endswith('>'):
                 key_name = part[1:-1].lower()
-
-                # 수정자 키나 특수 키는 꺾쇠괄호 유지
-                if key_name in ('ctrl', 'shift', 'alt', 'cmd') or key_name in self.SPECIAL_KEYS:
+                if key_name in ('ctrl', 'shift', 'alt', 'cmd') or key_name in self.SPECIAL_KEYS or key_name.isdigit():
                     converted_parts.append(f'<{key_name}>')
                 else:
-                    # 일반 문자는 꺾쇠괄호 제거
                     converted_parts.append(key_name)
             else:
-                # 이미 꺾쇠괄호 없으면 그대로
                 converted_parts.append(part.lower())
 
         return '+'.join(converted_parts)
 
-    def set_key_sequence(self, pynput_sequence: str):
-        """키 시퀀스 설정 (표시용으로 변환)"""
-        self.setText(pynput_sequence)
+    def set_key_sequence(self, sequence: str):
+        self.setText(sequence)
 
 
 class SettingsWindow(QDialog):
     """설정 창"""
 
-    # Signal: 설정 저장 완료
     settings_saved = Signal(dict)
 
-    def __init__(self, config_manager, crypto_manager, prompt_manager=None, parent=None, *, hotkey_manager=None):
-        """
-        SettingsWindow 초기화
-
-        Args:
-            config_manager: ConfigManager 인스턴스
-            crypto_manager: CryptoManager 인스턴스
-            prompt_manager: PromptManager 인스턴스 (선택적)
-            parent: 부모 위젯
-        """
+    def __init__(self, config_manager, prompt_manager=None, parent=None, *, hotkey_manager=None):
         super().__init__(parent)
 
         self.config_manager = config_manager
-        self.crypto_manager = crypto_manager
         self.prompt_manager = prompt_manager
         self.hotkey_manager = hotkey_manager
         self._prompt_drafts = deepcopy(prompt_manager.prompts) if prompt_manager else {}
@@ -113,7 +91,7 @@ class SettingsWindow(QDialog):
         self.setWindowTitle("Quill - Settings")
         self.setModal(True)
         self.setMinimumWidth(600)
-        self.setMinimumHeight(400)
+        self.setMinimumHeight(420)
 
         self._setup_ui()
         self._load_current_settings()
@@ -127,25 +105,14 @@ class SettingsWindow(QDialog):
         layout.setSpacing(16)
         layout.setContentsMargins(16, 16, 16, 16)
 
-        # 탭 위젯
         self.tabs = QTabWidget()
-
-        # API 설정 탭
-        api_tab = self._create_api_tab()
-        self.tabs.addTab(api_tab, "API")
-
-        # 핫키 설정 탭
-        hotkey_tab = self._create_hotkey_tab()
-        self.tabs.addTab(hotkey_tab, "Hotkey")
-
-        # 프롬프트 설정 탭 (prompt_manager가 있을 때만)
+        self.tabs.addTab(self._create_api_tab(), "API")
+        self.tabs.addTab(self._create_hotkey_tab(), "Hotkey")
         if self.prompt_manager:
-            prompts_tab = self._create_prompts_tab()
-            self.tabs.addTab(prompts_tab, "Prompts")
+            self.tabs.addTab(self._create_prompts_tab(), "Prompts")
 
         layout.addWidget(self.tabs)
 
-        # 버튼
         button_layout = QHBoxLayout()
         button_layout.addStretch()
 
@@ -160,7 +127,6 @@ class SettingsWindow(QDialog):
         button_layout.addWidget(self.btn_save)
 
         layout.addLayout(button_layout)
-
         self.setLayout(layout)
 
     def _create_api_tab(self):
@@ -169,32 +135,35 @@ class SettingsWindow(QDialog):
         layout = QVBoxLayout()
         layout.setSpacing(16)
 
-        # API 설정 그룹
         api_group = QGroupBox("API Configuration")
         api_layout = QFormLayout()
         api_layout.setSpacing(12)
 
-        # Base URL
         self.input_base_url = QLineEdit()
         self.input_base_url.setPlaceholderText("e.g., http://localhost:8080/v1")
         api_layout.addRow("Base URL:", self.input_base_url)
 
-        # API Key
         self.input_api_key = QLineEdit()
         self.input_api_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.input_api_key.setPlaceholderText("Optional (leave empty to keep current)")
         api_layout.addRow("API Key:", self.input_api_key)
+
         self.clear_api_key = QCheckBox("Remove saved API key")
         self.clear_api_key.toggled.connect(self.input_api_key.setDisabled)
         api_layout.addRow("", self.clear_api_key)
 
-        # Model
         self.input_model = QLineEdit()
         self.input_model.setPlaceholderText("e.g., gemma-3-12b-it")
         api_layout.addRow("Model:", self.input_model)
 
-        # Additional Parameters
-        self.input_additional_params = QTextEdit()
+        self.input_timeout = QSpinBox()
+        self.input_timeout.setRange(int(MIN_TIMEOUT), int(MAX_TIMEOUT))
+        self.input_timeout.setSingleStep(5)
+        self.input_timeout.setSuffix(" s")
+        self.input_timeout.setValue(int(DEFAULT_TIMEOUT))
+        api_layout.addRow("Timeout:", self.input_timeout)
+
+        self.input_additional_params = QPlainTextEdit()
         self.input_additional_params.setPlaceholderText(
             'Optional JSON format:\n'
             '{\n'
@@ -205,16 +174,15 @@ class SettingsWindow(QDialog):
         self.input_additional_params.setMaximumHeight(120)
         api_layout.addRow("Additional Params:", self.input_additional_params)
 
-        # Additional Parameters 도움말
         params_help = QLabel(
-            "Optional API parameters (reasoning_effort, top_p, etc.)"
+            'Optional API parameters. Set "temperature": null for models that reject temperature.'
         )
         params_help.setObjectName("subtitleLabel")
+        params_help.setWordWrap(True)
         api_layout.addRow("", params_help)
 
         api_group.setLayout(api_layout)
         layout.addWidget(api_group)
-
         layout.addStretch()
 
         tab.setLayout(layout)
@@ -226,20 +194,16 @@ class SettingsWindow(QDialog):
         layout = QVBoxLayout()
         layout.setSpacing(16)
 
-        # 핫키 설정 그룹
         hotkey_group = QGroupBox("Global Hotkey")
         hotkey_layout = QFormLayout()
         hotkey_layout.setSpacing(12)
 
-        # 메인 핫키 입력
         self.input_hotkey = HotkeyEdit()
         hotkey_layout.addRow("Main Hotkey:", self.input_hotkey)
 
-        # 빠른 반복 핫키 입력
         self.input_quick_hotkey = HotkeyEdit()
         hotkey_layout.addRow("Quick Repeat:", self.input_quick_hotkey)
 
-        # 도움말
         help_label = QLabel(
             "Main Hotkey: Opens the prompt selection popup\n"
             "Quick Repeat: Repeats last action without popup (leave empty to disable)\n\n"
@@ -254,7 +218,6 @@ class SettingsWindow(QDialog):
 
         hotkey_group.setLayout(hotkey_layout)
         layout.addWidget(hotkey_group)
-
         layout.addStretch()
 
         tab.setLayout(layout)
@@ -266,40 +229,37 @@ class SettingsWindow(QDialog):
         layout = QVBoxLayout()
         layout.setSpacing(16)
 
-        # 프롬프트 설정 그룹
         if self.prompt_manager.has_unreadable_overrides:
             recovery = QLabel("Some saved prompts could not be loaded. Quill will keep a copy of the original "
                               "prompt file in the data folder if you save prompt changes.")
             recovery.setWordWrap(True)
             layout.addWidget(recovery)
+
         prompts_group = QGroupBox("Prompt Settings")
         prompts_layout = QFormLayout()
         prompts_layout.setSpacing(12)
 
-        # 프롬프트 선택
         self.prompt_combo = QComboBox()
         self.prompt_combo.currentIndexChanged.connect(self._on_prompt_selected)
         prompts_layout.addRow("Select Prompt:", self.prompt_combo)
 
-        # 이름 편집 (custom은 편집 불가)
         self.prompt_name_edit = QLineEdit()
         self.prompt_name_edit.setPlaceholderText("Prompt name...")
         prompts_layout.addRow("Name:", self.prompt_name_edit)
 
-        # Temperature 편집
-        self.prompt_temp_edit = QLineEdit()
-        self.prompt_temp_edit.setPlaceholderText("e.g., 0.7")
+        self.prompt_temp_edit = QDoubleSpinBox()
+        self.prompt_temp_edit.setRange(0.0, 2.0)
+        self.prompt_temp_edit.setSingleStep(0.1)
+        self.prompt_temp_edit.setDecimals(2)
         prompts_layout.addRow("Temperature:", self.prompt_temp_edit)
 
-        # 템플릿 편집
-        self.prompt_template_edit = QTextEdit()
+        self.prompt_template_edit = QPlainTextEdit()
         self.prompt_template_edit.setMinimumHeight(150)
         prompts_layout.addRow("Template:", self.prompt_template_edit)
 
         prompts_group.setLayout(prompts_layout)
         layout.addWidget(prompts_group)
 
-        # 도움말
         help_label = QLabel(
             "Use {{text}} and {{instruction}} as variables.\n"
             "Changes are saved when you click Save. Cancel discards them.\n"
@@ -309,21 +269,15 @@ class SettingsWindow(QDialog):
         help_label.setWordWrap(True)
         layout.addWidget(help_label)
 
-        # 버튼 레이아웃
         prompt_btn_layout = QHBoxLayout()
-
-        # Reset to Default 버튼
         self.btn_reset_prompt = QPushButton("Reset to Default")
         self.btn_reset_prompt.clicked.connect(self._on_reset_prompt)
         prompt_btn_layout.addWidget(self.btn_reset_prompt)
-
         prompt_btn_layout.addStretch()
 
         layout.addLayout(prompt_btn_layout)
-
         layout.addStretch()
 
-        # 프롬프트 로드
         self._load_prompts()
 
         tab.setLayout(layout)
@@ -333,19 +287,12 @@ class SettingsWindow(QDialog):
         """프롬프트 목록 로드"""
         if not self.prompt_manager:
             return
-
         try:
-            prompts = self._prompt_drafts
-
             self.prompt_combo.clear()
-            for key, prompt in prompts.items():
-                name = prompt.get("name", key)
-                self.prompt_combo.addItem(name, key)
-
-            # 첫 번째 항목 자동 선택 (currentIndexChanged가 발생함)
-
+            for key, prompt in self._prompt_drafts.items():
+                self.prompt_combo.addItem(prompt.get("name", key), key)
         except Exception as e:
-            logger.error(f"Error loading prompts: {e}")
+            logger.error("Error loading prompts: %s", e)
 
     def _on_prompt_selected(self, index):
         """Keep edits when changing prompts without touching live settings."""
@@ -359,7 +306,7 @@ class SettingsWindow(QDialog):
         self._current_prompt_key = self.prompt_combo.itemData(index)
         prompt = self._prompt_drafts[self._current_prompt_key]
         self.prompt_name_edit.setText(prompt.get("name", ""))
-        self.prompt_temp_edit.setText(str(prompt.get("temperature", 0.7)))
+        self.prompt_temp_edit.setValue(float(prompt.get("temperature", 0.7)))
         self.prompt_template_edit.setPlainText(prompt.get("template", ""))
         self.prompt_name_edit.setReadOnly(self._current_prompt_key == "custom")
 
@@ -375,7 +322,7 @@ class SettingsWindow(QDialog):
                 raise ValueError("Prompt name cannot be empty.")
             if not template.strip():
                 raise ValueError("Template cannot be empty.")
-            temperature = float(self.prompt_temp_edit.text().strip())
+            temperature = round(float(self.prompt_temp_edit.value()), 2)
             if not 0.0 <= temperature <= 2.0:
                 raise ValueError("Temperature must be between 0.0 and 2.0.")
             if self.prompt_manager.parser.is_chatml(template):
@@ -402,8 +349,6 @@ class SettingsWindow(QDialog):
                 return
 
             prompt_key = self.prompt_combo.itemData(current_index)
-
-            # 기본 프롬프트에 없는 경우 (사용자 추가 프롬프트)
             if prompt_key not in self.prompt_manager.default_prompts:
                 QMessageBox.warning(
                     self,
@@ -412,89 +357,58 @@ class SettingsWindow(QDialog):
                 )
                 return
 
-            # 확인 대화상자 (표시 이름 사용, 긴 이름은 픽셀 기반 truncate)
-            prompt_name = self.prompt_combo.currentText()
-            max_width = 80
-            fm = self.fontMetrics()
-            if fm.horizontalAdvance(prompt_name) > max_width:
-                while fm.horizontalAdvance(prompt_name + "...") > max_width and len(prompt_name) > 0:
-                    prompt_name = prompt_name[:-1]
-                prompt_name = prompt_name + "..."
-
+            prompt_name = self.fontMetrics().elidedText(
+                self.prompt_combo.currentText(), Qt.TextElideMode.ElideRight, 140
+            )
             reply = QMessageBox.question(
                 self,
                 "Reset to Default",
-                f"Reset '{prompt_name}' to default?\n\nThis will discard your changes.",
+                f"Reset '{prompt_name}' to default?\n\nThis will discard your unsaved changes until you click Save.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
-
             if reply != QMessageBox.StandardButton.Yes:
                 return
 
-            # 기본값으로 리셋
-            self._prompt_drafts[prompt_key] = deepcopy(self.prompt_manager.default_prompts[prompt_key])
+            default_prompt = self.prompt_manager.default_prompts[prompt_key]
+            self._prompt_drafts[prompt_key] = deepcopy(default_prompt)
             self._reset_prompt_keys.add(prompt_key)
 
-            # UI 업데이트
-            default_prompt = self.prompt_manager.default_prompts[prompt_key]
             self.prompt_name_edit.setText(default_prompt.get("name", ""))
-            self.prompt_temp_edit.setText(str(default_prompt.get("temperature", 0.7)))
+            self.prompt_temp_edit.setValue(float(default_prompt.get("temperature", 0.7)))
             self.prompt_template_edit.setPlainText(default_prompt.get("template", ""))
-
-            # 콤보박스 이름 업데이트
             self.prompt_combo.setItemText(current_index, default_prompt.get("name", prompt_key))
-
-            logger.info(f"Prompt {prompt_key} reset to default")
-
-            QMessageBox.information(
-                self,
-                "Reset Complete",
-                "Prompt reset in this dialog. Click Save to save the changes."
-            )
+            logger.info("Prompt %s reset to default draft", prompt_key)
 
         except Exception as e:
-            logger.error(f"Error resetting prompt: {e}")
-            QMessageBox.critical(
-                self,
-                "Error",
-                f"Failed to reset prompt: {e}"
-            )
+            logger.error("Error resetting prompt: %s", e)
+            QMessageBox.critical(self, "Error", f"Failed to reset prompt: {e}")
 
     def _load_current_settings(self):
         """현재 설정 로드"""
         try:
-            # API 설정
-            self.input_base_url.setText(
-                self.config_manager.get("api.base_url", "")
-            )
-            self.input_model.setText(
-                self.config_manager.get("api.model", "")
-            )
-            # API 키는 보안상 표시하지 않음
+            self.input_base_url.setText(self.config_manager.get("api.base_url", ""))
+            self.input_model.setText(self.config_manager.get("api.model", ""))
 
-            # Additional Parameters 로드
+            raw_timeout = self.config_manager.get("api.timeout", DEFAULT_TIMEOUT)
+            try:
+                timeout_value = int(round(validate_timeout(raw_timeout)))
+            except ValueError:
+                timeout_value = int(DEFAULT_TIMEOUT)
+            self.input_timeout.setValue(timeout_value)
+
             additional_params = self.config_manager.get("api.additional_params", {})
             if additional_params:
                 self.input_additional_params.setPlainText(
                     json.dumps(additional_params, indent=2, ensure_ascii=False)
                 )
 
-            # 핫키 설정
-            hotkey = self.config_manager.get("hotkey.key", "<ctrl>+<space>")
-            self.input_hotkey.set_key_sequence(hotkey)
-
-            quick_hotkey = self.config_manager.get("hotkey.quick_key", "")
-            self.input_quick_hotkey.set_key_sequence(quick_hotkey)
-
+            self.input_hotkey.set_key_sequence(self.config_manager.get("hotkey.key", "<ctrl>+<space>"))
+            self.input_quick_hotkey.set_key_sequence(self.config_manager.get("hotkey.quick_key", ""))
             logger.debug("Current settings loaded")
 
         except Exception as e:
-            logger.error(f"Error loading settings: {e}")
-            QMessageBox.warning(
-                self,
-                "Error",
-                f"Failed to load settings: {e}"
-            )
+            logger.error("Error loading settings: %s", e)
+            QMessageBox.warning(self, "Error", f"Failed to load settings: {e}")
 
     def _on_save(self):
         """Validate the entire form before changing any live settings."""
@@ -517,11 +431,11 @@ class SettingsWindow(QDialog):
             model = self.input_model.text().strip()
             if not model:
                 raise ValueError("Please enter a Model name.")
+            timeout = int(validate_timeout(self.input_timeout.value()))
             params_text = self.input_additional_params.toPlainText().strip()
             additional_params = json.loads(params_text) if params_text else {}
             if not isinstance(additional_params, dict):
                 raise ValueError("Additional Parameters must be a JSON object.")
-            # The request envelope belongs to Quill, rather than extra API options.
             reserved = RESERVED_PARAMS.intersection(additional_params)
             if reserved:
                 raise ValueError("Additional Parameters cannot override: " + ", ".join(sorted(reserved)))
@@ -548,6 +462,7 @@ class SettingsWindow(QDialog):
                 hotkeys_applied = True
             self.config_manager.set("api.base_url", base_url)
             self.config_manager.set("api.model", model)
+            self.config_manager.set("api.timeout", timeout)
             self.config_manager.set("api.additional_params", additional_params)
             if self.clear_api_key.isChecked():
                 self.config_manager.set("api.api_key_encrypted", "")
@@ -569,7 +484,7 @@ class SettingsWindow(QDialog):
             self.config_manager.save()
         except Exception as exc:
             rollback_errors = []
-            self.config_manager._config = config_before
+            self.config_manager.replace_all(config_before)
             if self.prompt_manager:
                 self.prompt_manager.prompts = prompts_before
                 self.prompt_manager.user_prompts = user_prompts_before
@@ -593,37 +508,3 @@ class SettingsWindow(QDialog):
             return
         self.settings_saved.emit(self.config_manager.get_all())
         self.accept()
-
-
-
-# 테스트 코드
-if __name__ == "__main__":
-    import sys
-    from PySide6.QtWidgets import QApplication
-    from core.config_manager import ConfigManager
-    from core.crypto_manager import CryptoManager
-
-    logging.basicConfig(level=logging.DEBUG)
-
-    app = QApplication(sys.argv)
-
-    # ConfigManager 생성 (테스트용)
-    config = ConfigManager()
-    if not config.is_configured():
-        config.create_default_config()
-
-    crypto = CryptoManager()
-
-    window = SettingsWindow(config, crypto)
-
-    # Signal 연결 (테스트)
-    def on_settings_saved(settings):
-        print("\nSettings saved:")
-        print(f"  Base URL: {settings.get('api', {}).get('base_url')}")
-        print(f"  Model: {settings.get('api', {}).get('model')}")
-        print(f"  Hotkey: {settings.get('hotkey', {}).get('key')}")
-
-    window.settings_saved.connect(on_settings_saved)
-
-    window.show()
-    sys.exit(app.exec())

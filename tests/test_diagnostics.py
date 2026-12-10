@@ -38,6 +38,7 @@ class DiagnosticsTests(unittest.TestCase):
             contents = ''.join(file.read_text(encoding='utf-8') for file in files)
             self.assertLessEqual(len(files), 3)
             self.assertIn('python.unhandled', contents)
+            self.assertIn('"type": "RuntimeError"', contents)
             self.assertNotIn('secret document', contents)
             self.assertNotIn('API key', contents)
 

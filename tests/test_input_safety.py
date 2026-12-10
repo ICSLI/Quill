@@ -7,10 +7,10 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtWidgets import QApplication
-from pynput import keyboard
 
 from app import hotkey_manager as hotkeys
 from app import text_processor as text
+from app.windows_hotkeys import parse_chord
 
 
 class ClipboardTests(unittest.TestCase):
@@ -19,6 +19,7 @@ class ClipboardTests(unittest.TestCase):
         self.sequence = 3
         self.selection = 'selected text'
         self.pastes = []
+        self.copy_calls = []
         self.patches = [
             patch.object(text, 'WindowsKeyboard', return_value=Mock()),
             patch.object(text, '_foreground_window', return_value=123),
@@ -26,9 +27,10 @@ class ClipboardTests(unittest.TestCase):
             patch.object(text, '_window_class', return_value='notepad'),
             patch.object(text, '_clipboard_sequence', side_effect=lambda: self.sequence),
             patch.object(text, '_window_process', return_value=17),
+            patch.object(text, '_hosted_core_window_process', return_value=0),
             patch.object(text, '_clipboard_owner_process', return_value=17),
-            patch.object(text.pyperclip, 'copy', side_effect=self.copy),
-            patch.object(text.pyperclip, 'paste', side_effect=lambda: self.clipboard),
+            patch.object(text.clipboard, 'copy_text', side_effect=self.copy),
+            patch.object(text.clipboard, 'paste_text', side_effect=lambda: self.clipboard),
         ]
         for item in self.patches:
             item.start()
@@ -39,6 +41,7 @@ class ClipboardTests(unittest.TestCase):
         self.worker.expected_text = self.selection
         self.worker.replacement_text = 'replacement  \n'
         self.worker.sleep_duration = 0.01
+        self.worker.focus_wait_duration = 0.0
         self.worker._release_modifiers = Mock()
         self.worker._shortcut = Mock(side_effect=self.shortcut)
         self.extracted, self.errors, self.replaced = [], [], []
@@ -46,7 +49,8 @@ class ClipboardTests(unittest.TestCase):
         self.worker.operation_failed.connect(self.errors.append)
         self.worker.text_replaced.connect(lambda: self.replaced.append(True))
 
-    def copy(self, value):
+    def copy(self, value, *, exclude_from_history=False):
+        self.copy_calls.append((value, exclude_from_history))
         self.clipboard = value
         self.sequence += 1
 
@@ -63,6 +67,18 @@ class ClipboardTests(unittest.TestCase):
         self.assertEqual(self.clipboard, self.selection)
         self.assertFalse(self.errors)
 
+    def test_internal_marker_and_restore_opt_out_of_clipboard_history(self):
+        self.worker._extract()
+        marker_calls = [flag for val, flag in self.copy_calls if val.startswith('QUILL_CLIPBOARD_')]
+        restore_calls = [flag for val, flag in self.copy_calls if val == 'original clipboard']
+        self.assertEqual(marker_calls, [True])
+        self.assertEqual(restore_calls, [True])
+
+    def test_replacement_paste_is_not_excluded_from_clipboard_history(self):
+        self.worker._replace()
+        replace_calls = [flag for val, flag in self.copy_calls if val == 'replacement  \n']
+        self.assertEqual(replace_calls, [False])
+
     def test_no_selection_restores_clipboard(self):
         self.selection = None
         self.worker._extract()
@@ -71,9 +87,9 @@ class ClipboardTests(unittest.TestCase):
 
     def test_copy_waits_for_text_after_transient_empty_clipboard(self):
         with patch.object(text.uuid, 'uuid4', return_value=Mock(hex='test')):
-            text.pyperclip.paste.side_effect = ['QUILL_CLIPBOARD_test', '', self.selection]
+            text.clipboard.paste_text.side_effect = ['QUILL_CLIPBOARD_test', '', self.selection]
             self.assertEqual(self.worker._copy_selection(), self.selection)
-        self.assertEqual(text.pyperclip.paste.call_count, 3)
+        self.assertEqual(text.clipboard.paste_text.call_count, 3)
 
     def test_modifier_release_includes_both_sides_before_copying(self):
         with patch.object(text.time, 'sleep'):
@@ -94,22 +110,22 @@ class ClipboardTests(unittest.TestCase):
         self.assertEqual(self.clipboard, self.worker.replacement_text)
 
     def test_failed_marker_verification_does_not_copy_stale_text(self):
-        def failed_marker(value):
+        def failed_marker(value, *, exclude_from_history=False):
             if not value.startswith('QUILL_CLIPBOARD_'):
                 self.clipboard = value
-        text.pyperclip.copy.side_effect = failed_marker
+        text.clipboard.copy_text.side_effect = failed_marker
         self.worker._extract()
-        self.assertEqual(self.extracted, [''])
+        self.assertEqual(self.extracted, [])
         self.assertTrue(self.errors)
         self.worker._shortcut.assert_not_called()
         self.assertEqual(self.clipboard, 'original clipboard')
 
-    def test_keyboard_failure_restores_clipboard(self):
+    def test_keyboard_failure_restores_clipboard_and_emits_only_failure(self):
         self.worker._shortcut.side_effect = RuntimeError('keyboard unavailable')
         self.worker._extract()
         self.assertEqual(self.clipboard, 'original clipboard')
-        self.assertEqual(self.extracted, [''])
-        self.assertTrue(self.errors)
+        self.assertEqual(self.extracted, [])
+        self.assertEqual(len(self.errors), 1)
 
     def test_extraction_failure_callback_runs_after_clipboard_cleanup(self):
         self.worker._shortcut.side_effect = RuntimeError('keyboard unavailable')
@@ -121,7 +137,7 @@ class ClipboardTests(unittest.TestCase):
         self.worker._extract()
         self.assertEqual(observed, [('original clipboard', True)])
         self.assertEqual(self.clipboard, 'new clipboard from error callback')
-        self.assertEqual(self.extracted, [''])
+        self.assertEqual(self.extracted, [])
         self.assertEqual(len(self.errors), 1)
 
     def test_replacement_failure_callback_cannot_be_overwritten_by_restoration(self):
@@ -139,24 +155,24 @@ class ClipboardTests(unittest.TestCase):
 
     def test_copy_and_restore_errors_emit_one_extraction_failure(self):
         self.worker._shortcut.side_effect = RuntimeError('keyboard unavailable')
-        def copy(value):
+        def copy(value, *, exclude_from_history=False):
             if value == 'original clipboard':
                 raise RuntimeError('clipboard busy')
-            self.copy(value)
-        text.pyperclip.copy.side_effect = copy
+            self.copy(value, exclude_from_history=exclude_from_history)
+        text.clipboard.copy_text.side_effect = copy
         self.worker._extract()
         self.assertEqual(len(self.errors), 1)
         self.assertIn('keyboard unavailable', self.errors[0])
         self.assertIn('Could not restore', self.errors[0])
-        self.assertEqual(self.extracted, [''])
+        self.assertEqual(self.extracted, [])
 
     def test_selection_and_restore_errors_emit_one_replacement_failure(self):
         self.selection = 'changed selection'
-        def copy(value):
+        def copy(value, *, exclude_from_history=False):
             if value == 'original clipboard':
                 raise RuntimeError('clipboard busy')
-            self.copy(value)
-        text.pyperclip.copy.side_effect = copy
+            self.copy(value, exclude_from_history=exclude_from_history)
+        text.clipboard.copy_text.side_effect = copy
         self.worker._replace()
         self.assertEqual(len(self.errors), 1)
         self.assertIn('selected text changed', self.errors[0])
@@ -164,11 +180,11 @@ class ClipboardTests(unittest.TestCase):
         self.assertFalse(self.replaced)
 
     def test_successfully_queued_paste_does_not_restore_the_previous_clipboard(self):
-        def copy(value):
+        def copy(value, *, exclude_from_history=False):
             if value == 'original clipboard':
                 raise RuntimeError('clipboard busy')
-            self.copy(value)
-        text.pyperclip.copy.side_effect = copy
+            self.copy(value, exclude_from_history=exclude_from_history)
+        text.clipboard.copy_text.side_effect = copy
         self.worker._replace()
         self.assertEqual(self.pastes, [self.worker.replacement_text])
         self.assertFalse(self.errors)
@@ -177,13 +193,13 @@ class ClipboardTests(unittest.TestCase):
         self.assertEqual(self.worker.replacement_text, 'replacement  \n')
 
     def test_restore_failure_does_not_deliver_a_successful_extraction(self):
-        def copy(value):
+        def copy(value, *, exclude_from_history=False):
             if value == 'original clipboard':
                 raise RuntimeError('clipboard busy')
-            self.copy(value)
-        text.pyperclip.copy.side_effect = copy
+            self.copy(value, exclude_from_history=exclude_from_history)
+        text.clipboard.copy_text.side_effect = copy
         self.worker._extract()
-        self.assertEqual(self.extracted, [''])
+        self.assertEqual(self.extracted, [])
         self.assertTrue(self.errors)
 
     def test_replacement_preserves_whitespace_and_leaves_response_for_delayed_paste(self):
@@ -202,22 +218,43 @@ class ClipboardTests(unittest.TestCase):
         self.worker._extract()
         self.assertEqual(self.extracted, [self.selection])
         self.assertEqual(self.clipboard, self.selection)
-        text.pyperclip.copy.assert_called_once()
+        text.clipboard.copy_text.assert_called_once()
 
     def test_copy_from_another_clipboard_owner_is_not_used_as_selection(self):
         text._clipboard_owner_process.return_value = 99
         self.worker._extract()
-        self.assertEqual(self.extracted, [''])
+        self.assertEqual(self.extracted, [])
         self.assertIn('Another application', self.errors[0])
         self.assertEqual(self.clipboard, self.selection)
 
-    def test_text_selection_from_terminal_is_blocked_before_sending_keys(self):
-        text._window_class.return_value = 'cascadia_hosting_window_class'
+    def test_uwp_hosted_core_window_owner_is_allowed(self):
+        text._hosted_core_window_process.return_value = 99
+        text._clipboard_owner_process.return_value = 99
         self.worker._extract()
-        self.worker._shortcut.assert_not_called()
-        self.worker._release_modifiers.assert_not_called()
-        text.pyperclip.copy.assert_not_called()
-        self.assertIn('terminal windows', self.errors[0])
+        self.assertEqual(self.extracted, [self.selection])
+        self.assertFalse(self.errors)
+
+    def test_text_selection_from_terminals_is_blocked_before_sending_keys(self):
+        for window_class in ('cascadia_hosting_window_class', 'consolewindowclass', 'mintty', 'alacritty', 'org.wezfurlong.wezterm'):
+            with self.subTest(window_class=window_class):
+                self.errors.clear()
+                self.worker._shortcut.reset_mock()
+                self.worker._release_modifiers.reset_mock()
+                text.clipboard.copy_text.reset_mock()
+                text._window_class.return_value = window_class
+                self.worker._extract()
+                self.worker._shortcut.assert_not_called()
+                self.worker._release_modifiers.assert_not_called()
+                text.clipboard.copy_text.assert_not_called()
+                self.assertIn('terminal windows', self.errors[0])
+
+    def test_replacement_waits_briefly_for_foreground_window_handoff(self):
+        self.worker.focus_wait_duration = 0.05
+        calls = iter([999, 999, 123, 123, 123, 123, 123, 123, 123, 123])
+        text._foreground_window.side_effect = lambda: next(calls, 123)
+        self.worker._replace()
+        self.assertEqual(self.replaced, [True])
+        self.assertFalse(self.errors)
 
     def test_changed_selection_is_never_overwritten(self):
         self.selection = 'newly selected text'
@@ -231,13 +268,13 @@ class ClipboardTests(unittest.TestCase):
         text._foreground_window.return_value = 456
         self.worker._replace()
         self.assertFalse(self.pastes)
-        text.pyperclip.copy.assert_not_called()
+        text.clipboard.copy_text.assert_not_called()
         self.assertTrue(self.errors)
 
     def test_same_window_with_another_focused_control_is_not_modified(self):
         text._focused_control.return_value = 322
         self.worker._replace()
-        text.pyperclip.copy.assert_not_called()
+        text.clipboard.copy_text.assert_not_called()
         self.worker._shortcut.assert_not_called()
         self.assertIn('input field changed', self.errors[0])
 
@@ -261,7 +298,7 @@ class ClipboardTests(unittest.TestCase):
         self.worker.replacement_text = '  \n'
         self.worker._replace()
         self.assertFalse(self.pastes)
-        text.pyperclip.copy.assert_not_called()
+        text.clipboard.copy_text.assert_not_called()
         self.assertTrue(self.errors)
 
     def test_clipboard_update_after_paste_is_preserved(self):
@@ -319,8 +356,7 @@ class ClipboardTests(unittest.TestCase):
 
 class ShortcutTests(unittest.TestCase):
     def setUp(self):
-        with patch.object(hotkeys, 'MouseController'):
-            self.manager = hotkeys.HotkeyManager()
+        self.manager = hotkeys.HotkeyManager()
         self.backend = Mock()
         self.factory = patch.object(hotkeys, 'WindowsHotkeys', return_value=self.backend)
         self.factory.start()
@@ -329,12 +365,11 @@ class ShortcutTests(unittest.TestCase):
     def test_main_and_quick_have_separate_callbacks(self):
         self.manager.start('<ctrl>+<space>', '<ctrl>+<shift>+<space>')
         main, quick = [], []
-        self.manager.mouse.position = (10, 20)
-        self.manager.hotkey_pressed.connect(lambda x, y: main.append((x, y)))
-        self.manager.quick_hotkey_pressed.connect(lambda x, y: quick.append((x, y)))
+        self.manager.hotkey_pressed.connect(lambda: main.append(True))
+        self.manager.quick_hotkey_pressed.connect(lambda: quick.append(True))
         bindings = self.backend.set_bindings.call_args.args[0]
-        bindings[frozenset(keyboard.HotKey.parse('<ctrl>+<shift>+<space>'))]()
-        self.assertEqual(quick, [(10, 20)])
+        bindings[parse_chord('<ctrl>+<shift>+<space>')] ()
+        self.assertEqual(quick, [True])
         self.assertFalse(main)
 
     def test_pausing_releases_shortcut_and_resume_uses_updated_settings(self):
@@ -347,7 +382,7 @@ class ShortcutTests(unittest.TestCase):
         self.backend.set_bindings.assert_not_called()
         self.manager.resume()
         bindings = self.backend.set_bindings.call_args.args[0]
-        self.assertIn(frozenset(keyboard.HotKey.parse('<alt>+w')), bindings)
+        self.assertIn(parse_chord('<alt>+w'), bindings)
         self.assertTrue(self.manager.is_active)
 
     def test_resume_failure_remains_paused(self):

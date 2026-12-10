@@ -9,8 +9,8 @@ import time
 import uuid
 from typing import Optional
 
-import pyperclip
 from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
+from app import windows_clipboard as clipboard
 from app.windows_input import WindowsKeyboard
 from core.diagnostics import record
 
@@ -30,16 +30,25 @@ class _GUIThreadInfo(ctypes.Structure):
 if sys.platform == 'win32':
     _user32 = ctypes.WinDLL('user32', use_last_error=True)
     _user32.GetForegroundWindow.restype = ctypes.c_void_p
-    _user32.GetClipboardOwner.restype = wintypes.HWND
-    _user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
     _user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     _user32.GetClassNameW.restype = ctypes.c_int
+    _user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    _user32.FindWindowExW.restype = wintypes.HWND
     _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     _user32.GetWindowThreadProcessId.restype = wintypes.DWORD
     _user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUIThreadInfo)]
     _user32.GetGUIThreadInfo.restype = wintypes.BOOL
 
-_CONSOLE_CLASSES = {'consolewindowclass', 'cascadia_hosting_window_class'}
+_CONSOLE_CLASSES = frozenset({
+    'consolewindowclass',
+    'cascadia_hosting_window_class',
+    'mintty',
+    'virtualconsoleclass',
+    'org.wezfurlong.wezterm',
+    'alacritty',
+    'ghostty',
+})
+_FOREGROUND_RETURN_WAIT_S = 0.15
 
 
 def _foreground_window():
@@ -65,7 +74,7 @@ def _focused_control(window):
 
 
 def _clipboard_sequence():
-    return _user32.GetClipboardSequenceNumber()
+    return clipboard.clipboard_sequence()
 
 
 def _window_process(hwnd):
@@ -75,13 +84,23 @@ def _window_process(hwnd):
     return pid.value
 
 
+def _hosted_core_window_process(hwnd):
+    """Return the hosted UWP CoreWindow PID inside ApplicationFrameWindow, if any."""
+    if sys.platform != 'win32' or not hwnd:
+        return 0
+    if _window_class(hwnd) != 'applicationframewindow':
+        return 0
+    child = _user32.FindWindowExW(hwnd, None, 'Windows.UI.Core.CoreWindow', None)
+    return _window_process(child) if child else 0
+
+
 def _clipboard_owner_process():
-    return _window_process(_user32.GetClipboardOwner())
+    return _window_process(clipboard.clipboard_owner())
 
 
 def _clipboard_snapshot():
     sequence = _clipboard_sequence()
-    value = pyperclip.paste()
+    value = clipboard.paste_text()
     if sequence == _clipboard_sequence():
         return sequence, value
     return None
@@ -103,6 +122,7 @@ class TextWorker(QObject):
         self.target_control = None
         self._clipboard_state = None
         self.sleep_duration = 0.5  # Upper bound; ordinary copies complete immediately.
+        self.focus_wait_duration = _FOREGROUND_RETURN_WAIT_S
         self.done = threading.Event()
 
     @Slot()
@@ -123,6 +143,14 @@ class TextWorker(QObject):
     def _shortcut(self, key):
         self.keyboard.shortcut(key)
 
+    def _wait_for_target_window(self):
+        """Allow a brief focus handoff after the popup hides before checking target."""
+        if not self.target_window or self.focus_wait_duration <= 0:
+            return
+        deadline = time.monotonic() + self.focus_wait_duration
+        while _foreground_window() != self.target_window and time.monotonic() < deadline:
+            time.sleep(0.015)
+
     def _check_target(self):
         if not self.target_window or _foreground_window() != self.target_window:
             raise RuntimeError('The active window changed. Select the text again before retrying.')
@@ -131,10 +159,10 @@ class TextWorker(QObject):
         if self.target_control and _focused_control(self.target_window) != self.target_control:
             raise RuntimeError('The active input field changed. Return to the original field and try again.')
 
-    def _write_clipboard(self, value, previous=None):
+    def _write_clipboard(self, value, previous=None, *, exclude_from_history=False):
         if previous is not None and _clipboard_sequence() != previous[0]:
             raise RuntimeError('The clipboard changed. Select the text again before retrying.')
-        pyperclip.copy(value)
+        clipboard.copy_text(value, exclude_from_history=exclude_from_history)
         written = _clipboard_snapshot()
         if written is None or written[1] != value:
             raise RuntimeError('Could not prepare the clipboard. Please retry.')
@@ -150,13 +178,13 @@ class TextWorker(QObject):
     def _restore_clipboard(self, original):
         if (original is not None and self._clipboard_state is not None
                 and _clipboard_snapshot() == self._clipboard_state):
-            pyperclip.copy(original[1])
+            clipboard.copy_text(original[1], exclude_from_history=True)
 
     def _copy_selection(self, original=None):
         """A verified non-NUL marker distinguishes a new copy, including identical text."""
         marker = 'QUILL_CLIPBOARD_' + uuid.uuid4().hex
         self._check_target()
-        self._write_clipboard(marker, original)
+        self._write_clipboard(marker, original, exclude_from_history=True)
         self._check_target()
         self._shortcut('c')
         deadline = time.monotonic() + self.sleep_duration
@@ -165,9 +193,11 @@ class TextWorker(QObject):
             # Copying applications can empty the clipboard before publishing text.
             # Keep waiting through that transient state, bounded by the deadline.
             if copied and copied[1] and copied[1] != marker:
-                owner, source = _clipboard_owner_process(), _window_process(self.target_window)
+                owner = _clipboard_owner_process()
+                source = _window_process(self.target_window)
+                allowed_owners = {pid for pid in (source, _hosted_core_window_process(self.target_window)) if pid}
                 if _clipboard_sequence() == copied[0]:
-                    if owner and source and owner != source:
+                    if owner and allowed_owners and owner not in allowed_owners:
                         raise RuntimeError('Another application changed the clipboard. Select the text and try again.')
                     self._clipboard_state = copied
                     self._check_target()
@@ -202,7 +232,8 @@ class TextWorker(QObject):
         self.done.set()
         if failures:
             self.operation_failed.emit('\n'.join(failures))
-        self.text_extracted.emit(selected)
+        else:
+            self.text_extracted.emit(selected)
 
     def _replace(self):
         original = None
@@ -214,12 +245,15 @@ class TextWorker(QObject):
                 raise RuntimeError('The response is empty; the selected text was kept.')
             if not self.expected_text:
                 raise RuntimeError('No original selection is available. Please select the text again.')
+            self._wait_for_target_window()
             self._check_target()
             self._release_modifiers()
             original = self._read_original_clipboard()
             selection = self._copy_selection(original)
             if not selection:
-                raise RuntimeError('The application did not return the selected text before the copy timed out.')
+                raise RuntimeError(
+                    'Could not confirm the selected text before pasting (selection may have been cleared or blocked).'
+                )
             if selection != self.expected_text:
                 raise RuntimeError('The selected text changed. Select it again before retrying.')
             self._check_target()
@@ -281,8 +315,6 @@ class TextProcessor(QObject):
     def _start_operation(self, operation, replacement_text=''):
         if self._closed or not self._cleanup_previous():
             self.operation_failed.emit('Another clipboard operation is in progress. Please retry.')
-            if operation == 'extract':
-                self.text_extracted.emit('')
             return
         if operation == 'extract':
             self._target_window = _foreground_window()

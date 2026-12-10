@@ -2,7 +2,7 @@
 
 ## Environment and Source Run
 
-Use Windows 10/11, Python 3.10 or newer, and a dedicated virtual environment. The v1.0.14 Windows build was packaged with Python 3.13.5.
+Use Windows 10/11, Python 3.10 or newer, and a dedicated virtual environment. The v1.0.15 Windows build was packaged with Python 3.13.5.
 
 From the repository root in PowerShell:
 
@@ -20,7 +20,7 @@ Source runs use `data/config.json` and `data/user_prompts.json`. A packaged buil
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The suite covers API response handling with fake responses, clipboard/input doubles, settings transactions, prompt drafts, worker cleanup, and native Windows shortcut registration. Hidden-window tests exercise Windows rendering without displaying or activating the prepared windows. Lifecycle tests cover Settings preloading, Save/Cancel, and fallback after an injected rendering failure.
+The suite covers API response handling and cancellation with fake responses, clipboard/input doubles, settings transactions, prompt drafts, worker cleanup, and native Windows shortcut registration. Hidden-window tests exercise Windows popup rendering without displaying or activating the prepared window. Lifecycle tests cover on-demand Settings opening, Save/Cancel, and fallback after an injected rendering failure.
 
 Automated tests do not spend API credits or send keystrokes to other applications. Native Windows cases require Windows; DPAPI round-trip coverage requires access to the current Windows user profile and can be skipped in a restricted sandbox. Check the result for skips when recording verification. These checks do not replace real application, IME, or reboot/sign-in testing.
 
@@ -45,9 +45,9 @@ Record which checks were completed and which remain pending. Mark a candidate as
 - Open the popup and use Quick Repeat, including overlapping shortcut combinations and repeated identical selections.
 - Test a shortcut conflict: Quill should stay paused with Settings available. Change the shortcut and Resume.
 - Test Pause/Resume and shortcut changes while paused; verify quitting releases registrations.
-- Check that startup prepares popup and Settings without displaying either window or changing focus.
+- Check that startup prepares the popup without displaying it or changing focus.
 - Open Settings again while it is visible; edits should remain. Cancel, reopen, and verify discarded edits are absent. Save, reopen, and verify saved values are present.
-- Inject a preload failure during development; ordinary popup and Settings opening should remain available.
+- Inject a preload failure during development; ordinary popup opening should remain available.
 - Select text in Notepad and a browser, then run an action against a configured API.
 - Change the foreground window or selected text before the response is applied: the source checks should block replacement and make the response available for manual copying.
 - Test Korean IME, multiline text, and multi-monitor/taskbar placement.

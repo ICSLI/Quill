@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 
 from core.crypto_manager import CryptoManager
-from core.ai_provider import validate_api_url
+from core.ai_provider import DEFAULT_TIMEOUT, validate_api_url, validate_timeout
+from core.paths import DATA_DIR
 from core.storage import atomic_write_json, back_up_file
 
 
@@ -27,16 +28,13 @@ class ConfigManager:
             "base_url": "https://api.openai.com/v1",
             "api_key_encrypted": "",
             "model": "gpt-4",
+            "timeout": int(DEFAULT_TIMEOUT),
             "additional_params": {}
         },
         "hotkey": {
             "key": "<ctrl>+<space>",
             "quick_key": "<ctrl>+<shift>+<space>",
-            "enabled": True
         },
-        "ui": {
-            "theme": "dark"
-        }
     }
 
     def __init__(self, config_path: Optional[str] = None):
@@ -47,9 +45,7 @@ class ConfigManager:
             config_path: 설정 파일 경로 (기본값: data/config.json)
         """
         if config_path is None:
-            # 프로젝트 루트 기준 data/config.json
-            project_root = Path(__file__).parent.parent
-            config_path = project_root / "data" / "config.json"
+            config_path = DATA_DIR / "config.json"
 
         self.config_path = Path(config_path)
         self.crypto = CryptoManager()
@@ -140,6 +136,8 @@ class ConfigManager:
                 raise ValueError(f"API setting '{key}' must be a string")
         if not isinstance(api.get("additional_params", {}), dict):
             raise ValueError("Additional parameters must be a JSON object")
+        if "timeout" in api:
+            validate_timeout(api["timeout"])
         hotkey = config.get("hotkey", {})
         for key in ("key", "quick_key"):
             if key in hotkey and not isinstance(hotkey[key], str):
@@ -172,7 +170,7 @@ class ConfigManager:
                 logger.debug(f"Key not found: {key}, returning default: {default}")
                 return default
 
-        return value
+        return deepcopy(value) if isinstance(value, (dict, list)) else value
 
     def set(self, key: str, value: Any) -> None:
         """
@@ -262,47 +260,9 @@ class ConfigManager:
         """
         return deepcopy(self._config)
 
+    def replace_all(self, config: Dict[str, Any]) -> None:
+        """Validate and replace the in-memory configuration snapshot."""
+        candidate = deepcopy(config)
+        self._validate_structure(candidate)
+        self._config = candidate
 
-# 간단한 테스트 코드
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.DEBUG)
-
-    # 테스트용 임시 설정 파일
-    test_config_path = Path(__file__).parent.parent / "data" / "test_config.json"
-
-    # ConfigManager 생성
-    config = ConfigManager(test_config_path)
-
-    print("\n=== Testing ConfigManager ===\n")
-
-    # 1. 기본 설정 생성
-    print("1. Creating default config...")
-    config.create_default_config()
-    print(f"   Config file created at: {test_config_path}")
-
-    # 2. API 키 설정
-    print("\n2. Setting API key...")
-    test_api_key = "sk-test-my-secret-api-key-1234567890"
-    config.set_api_key(test_api_key)
-    config.save()
-    print(f"   API key set: {test_api_key[:15]}...")
-
-    # 3. 설정 로드
-    print("\n3. Loading config...")
-    loaded_config = config.load()
-    print(f"   Config version: {config.get('version')}")
-    print(f"   Base URL: {config.get('api.base_url')}")
-    print(f"   Model: {config.get('api.model')}")
-    print(f"   Hotkey: {config.get('hotkey.key')}")
-
-    # 4. API 키 복호화
-    print("\n4. Decrypting API key...")
-    decrypted_key = config.get_api_key()
-    print(f"   Decrypted: {decrypted_key[:15]}...")
-
-    # 5. 검증
-    assert test_api_key == decrypted_key, "API key encryption/decryption test failed!"
-    print("\n[OK] All tests passed!")
-
-    # 정리
-    print(f"\nTest config file saved at: {test_config_path}")

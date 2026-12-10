@@ -2,12 +2,13 @@
 
 import errno
 import sys
-from pathlib import Path
+
+from core.paths import DATA_DIR
 
 
 class SingleInstanceLock:
     def __init__(self, lock_file_name="quill.lock"):
-        self.lock_file_path = Path(__file__).parent.parent / "data" / lock_file_name
+        self.lock_file_path = DATA_DIR / lock_file_name
         self.lock_file = None
 
     def acquire(self) -> bool:

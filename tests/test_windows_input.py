@@ -16,7 +16,10 @@ class WindowsInputTests(unittest.TestCase):
             self.assertEqual(size, ctypes.sizeof(native.INPUT))
             self.assertTrue(all(entry.type == native.INPUT_KEYBOARD for entry in inputs))
             self.batches.append([(entry.ki.wVk, entry.ki.dwFlags) for entry in inputs])
+            self.scans.append([entry.ki.wScan for entry in inputs])
             return self.results.pop(0) if self.results else count
+        self.scans = []
+        self.api.MapVirtualKeyW.side_effect = lambda vk, mode: vk ^ 0x10
         self.api.SendInput.side_effect = send
         self.keyboard = native.WindowsKeyboard(api=self.api)
 
@@ -33,7 +36,8 @@ class WindowsInputTests(unittest.TestCase):
             with self.subTest(letter=letter):
                 self.keyboard.shortcut(letter)
                 vk = ord(letter.upper())
-                self.assertEqual(self.batches[-1], [(0x11, 0), (vk, 0), (vk, 2), (0x11, 2)])
+                self.assertEqual(self.batches[-1], [(0xA2, 0), (vk, 0), (vk, 2), (0xA2, 2)])
+                self.assertEqual(self.scans[-1], [0xA2 ^ 0x10, vk ^ 0x10, vk ^ 0x10, 0xA2 ^ 0x10])
 
     def test_zero_or_partial_input_is_an_error_and_attempts_key_up(self):
         for sent in range(4):
@@ -42,7 +46,7 @@ class WindowsInputTests(unittest.TestCase):
                 self.results = [sent, 2]
                 with self.assertRaisesRegex(RuntimeError, f'Windows accepted {sent} of 4'):
                     self.keyboard.shortcut('v')
-                self.assertEqual(self.batches[-1], [(ord('V'), 2), (0x11, 2)])
+                self.assertEqual(self.batches[-1], [(ord('V'), 2), (0xA2, 2)])
 
     def test_failed_key_up_keeps_the_original_input_error(self):
         self.results = [1, 0]
@@ -64,6 +68,31 @@ class WindowsInputTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.keyboard.shortcut('x')
         self.api.SendInput.assert_not_called()
+
+
+class WindowsClipboardTests(unittest.TestCase):
+    def test_copy_text_registers_history_exclusion_formats_only_when_requested(self):
+        from unittest.mock import patch
+        from app import windows_clipboard as clip
+
+        recorded_formats = []
+        fake_user32 = Mock()
+        fake_user32.CreateWindowExW.return_value = 101
+        fake_user32.OpenClipboard.return_value = True
+        fake_user32.EmptyClipboard.return_value = True
+        fake_user32.SetClipboardData.side_effect = lambda fmt, handle: (recorded_formats.append(fmt) or handle)
+
+        with patch.object(clip, '_user32', fake_user32), \
+             patch.object(clip, '_EXCLUSION_FORMAT_IDS', (50001, 50002, 50003)), \
+             patch.object(clip, '_set_raw_format', side_effect=lambda fmt, data: recorded_formats.append((fmt, data))):
+            clip.copy_text('hello', exclude_from_history=False)
+            self.assertEqual([fmt for fmt, _ in recorded_formats], [clip.CF_UNICODETEXT])
+            recorded_formats.clear()
+            clip.copy_text('QUILL_CLIPBOARD_x', exclude_from_history=True)
+            self.assertEqual([fmt for fmt, _ in recorded_formats], [clip.CF_UNICODETEXT, 50001, 50002, 50003])
+            self.assertTrue(all(data == b'\x00\x00\x00\x00' for fmt, data in recorded_formats[1:]))
+            fake_user32.CloseClipboard.assert_called()
+            fake_user32.DestroyWindow.assert_called_with(101)
 
 
 if __name__ == '__main__':

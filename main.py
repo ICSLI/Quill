@@ -28,6 +28,7 @@ sys.path.insert(0, str(project_root))
 from app.application import QuillApp
 from core.single_instance import SingleInstanceLock
 from core.diagnostics import setup_diagnostics, report_unhandled, record_exception, record
+from ui.styles import apply_dark_theme
 
 
 def setup_logging():
@@ -47,6 +48,7 @@ def acquire_instance_lock(lock):
     except OSError as exc:
         logging.getLogger(__name__).error("Could not access the Quill data folder: %s", exc)
         app = QApplication(sys.argv)
+        apply_dark_theme(app)
         QMessageBox.critical(
             None, "Quill Could Not Start",
             "Quill could not access its data folder. Move Quill to a folder you can write to, then try again."
@@ -54,6 +56,7 @@ def acquire_instance_lock(lock):
         return False
 
     app = QApplication(sys.argv)
+    apply_dark_theme(app)
     QMessageBox.warning(None, "Quill Already Running",
                         "Another instance of Quill is already running. Please check the system tray.")
     return False
@@ -92,9 +95,10 @@ def main():
         sys.exit(0)
 
     except Exception as e:
-        record_exception('session.failed', e.__traceback__)
-        logger.error(f"Fatal error: {e}", exc_info=True)
+        record_exception('session.failed', e.__traceback__, exc_type=type(e))
+        logger.error("Fatal error: %s", e, exc_info=True)
         app = QApplication.instance() or QApplication(sys.argv)
+        apply_dark_theme(app)
         QMessageBox.critical(None, "Quill Could Not Start",
                              "Check that you extracted the whole Quill folder and can write to it. "
                              "See Quill's local events log for details.")

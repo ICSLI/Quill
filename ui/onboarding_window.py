@@ -168,26 +168,3 @@ class OnboardingWindow(QDialog):
         # 창 닫기
         self.accept()
 
-
-# 테스트 코드
-if __name__ == "__main__":
-    import sys
-    from PySide6.QtWidgets import QApplication
-
-    logging.basicConfig(level=logging.DEBUG)
-
-    app = QApplication(sys.argv)
-
-    window = OnboardingWindow()
-
-    # Signal 연결 (테스트)
-    def on_setup_completed(base_url, api_key, model):
-        print(f"\nSetup completed:")
-        print(f"  Base URL: {base_url}")
-        print(f"  API Key: {api_key[:10]}..." if api_key else "  API Key: (none)")
-        print(f"  Model: {model}")
-
-    window.setup_completed.connect(on_setup_completed)
-
-    window.show()
-    sys.exit(app.exec())

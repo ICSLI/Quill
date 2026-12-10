@@ -7,13 +7,13 @@ Inspired by [WritingTools](https://github.com/theJayTea/WritingTools), Quill sup
 ## 📥 Download
 
 - [Latest stable release](https://github.com/ICSLI/Quill/releases/latest)
-- [Quill v1.0.14 pre-release](https://github.com/ICSLI/Quill/releases/tag/v1.0.14) — opens the popup controls before laying out the preview and improves text replacement and settings recovery.
+- [Quill v1.0.15 pre-release](https://github.com/ICSLI/Quill/releases/tag/v1.0.15) — adds configurable API timeouts, instant request cancellation, Windows Clipboard History exclusion, and removes `pynput`/`pyperclip` dependencies.
 
 Requirements: **Windows 10/11** and access to a compatible API or running local model server.
 
-The instructions below describe v1.0.14. Check the release notes for changes available in each download.
+The instructions below describe v1.0.15. Check the release notes for changes available in each download.
 
-1. Download the Windows ZIP attached to the chosen release, such as `Quill-v1.0.14-windows.zip`.
+1. Download the Windows ZIP attached to the chosen release, such as `Quill-v1.0.15-windows.zip`.
 2. Extract the entire archive to a writable folder.
 3. Run `Quill.exe`. Keep `_internal` beside it; the executable is not a standalone file.
 
@@ -66,21 +66,21 @@ For another target language, submit a custom instruction such as “Translate in
 
 ### System Tray
 
-Right-click the tray icon to open **Settings**, toggle **Pause/Resume**, or **Quit**.
+Right-click the tray icon to **Cancel Current Request** (while an AI request is running), open **Settings**, **Copy Last Response**, toggle **Pause/Resume**, or **Quit**.
+
+While an AI request is in progress, the tray icon displays an amber badge and pressing the shortcut twice within 3 seconds cancels the active request immediately.
 
 Pause releases Quill's registered shortcuts. Resume attempts to register them again; a conflict leaves Quill paused. Pause applies to the current session. To start a session paused, run `Quill.exe --paused`; a later normal launch starts with shortcuts enabled if registration succeeds.
 
 ### First-Open Responsiveness
 
-Since v1.0.12, Quill prepares popup rendering and native window creation while hidden at startup. Settings are preloaded shortly afterward when no text operation or dialog is active. This does not display a window, change focus, save settings, or make an API request.
-
-Opening Settings uses the prepared window. Opening it again while it is visible keeps current edits. After Save or Cancel, Quill prepares a fresh dialog. If optional preloading fails, ordinary window opening remains available.
+Quill prepares popup rendering and native window creation while hidden at startup without displaying a window, changing focus, saving settings, or making an API request. Settings opens on demand with fresh drafts and discards edits on Cancel. If optional popup preloading fails, ordinary window opening remains available.
 
 ## ⚙️ Settings and Prompts
 
 Open **Settings** from the system tray:
 
-- **API** — Base URL, API key, model, and Additional Params. Leave the key field empty to keep the saved key for the same server. When switching servers, enter that server's key or select **Remove saved API key** if it does not need one.
+- **API** — Base URL, API key, model, Timeout (5–300 s, default 30 s), and Additional Params. Leave the key field empty to keep the saved key for the same server. When switching servers, enter that server's key or select **Remove saved API key** if it does not need one.
 - **Hotkeys** — Main and Quick Repeat shortcuts. Clear Quick Repeat to disable that shortcut. When Quill is active, changed shortcuts are registered before saving; a conflict keeps the previous settings. Changes saved while paused take effect on Resume.
 - **Prompts** — Edit existing prompt names, templates, and temperatures. The Custom prompt's name is fixed. Switching prompts retains drafts; **Cancel** discards them. **Reset to Default** is also a draft until **Save** is clicked.
 
@@ -96,7 +96,7 @@ Enter a JSON object containing parameters accepted by your endpoint and model. F
 }
 ```
 
-These parameters apply to every request. `model`, `messages`, and `stream` cannot be overridden here. Including `temperature` overrides the value from the selected prompt.
+These parameters apply to every request. `model`, `messages`, and `stream` cannot be overridden here. Including `temperature` overrides the value from the selected prompt, and setting `"temperature": null` omits `temperature` for models that reject it.
 
 ### ChatML Templates
 
@@ -200,8 +200,6 @@ See [Building Quill for Windows](build_instructions.md) for environment setup, r
 
 - [WritingTools](https://github.com/theJayTea/WritingTools) — inspiration
 - [PySide6](https://doc.qt.io/qtforpython-6/) — GUI and native message-loop integration
-- [pynput](https://github.com/moses-palmer/pynput) — shortcut parsing, cursor position, and synthetic copy/paste input
-- [pyperclip](https://github.com/asweigart/pyperclip) — clipboard text access
 - [httpx](https://www.python-httpx.org/) — HTTP client
 
 ## 📄 License

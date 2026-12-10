@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Any, Optional
 
 from core.chatml_parser import ChatMLParser
+from core.paths import DATA_DIR, RESOURCES_DIR
 from core.storage import atomic_write_json, back_up_file
 
 
@@ -30,12 +31,10 @@ class PromptManager:
             user_prompts_path: 사용자 프롬프트 파일 경로
                               (기본값: data/user_prompts.json)
         """
-        project_root = Path(__file__).parent.parent
-
         if prompts_path is None:
-            prompts_path = project_root / "resources" / "default_prompts.json"
+            prompts_path = RESOURCES_DIR / "default_prompts.json"
         if user_prompts_path is None:
-            user_prompts_path = project_root / "data" / "user_prompts.json"
+            user_prompts_path = DATA_DIR / "user_prompts.json"
 
         self.prompts_path = Path(prompts_path)
         self.user_prompts_path = Path(user_prompts_path)
@@ -213,32 +212,6 @@ class PromptManager:
 
         return prompt_info.get("temperature", 0.7)
 
-    def add_prompt(
-        self,
-        prompt_key: str,
-        name: str,
-        template: str,
-        temperature: float = 0.7
-    ) -> None:
-        """
-        새 프롬프트 추가 (사용자 프롬프트로 저장)
-
-        Args:
-            prompt_key: 프롬프트 키
-            name: 프롬프트 이름
-            template: ChatML 템플릿
-            temperature: temperature 값
-        """
-        new_prompt = {
-            "name": name,
-            "template": template,
-            "temperature": temperature
-        }
-        self._validate_prompt(prompt_key, new_prompt)
-        self.user_prompts[prompt_key] = new_prompt
-        self.prompts[prompt_key] = new_prompt.copy()
-        logger.info(f"Added user prompt: {prompt_key}")
-
     def update_prompt(
         self,
         prompt_key: str,
@@ -279,7 +252,6 @@ class PromptManager:
         Raises:
             OSError: 파일 쓰기 실패 시
         """
-        # 사용자 프롬프트가 없으면 저장하지 않음
         validated = self._validated_prompts(self.user_prompts)
         if self._user_prompts_need_backup:
             if self.user_prompts_path.exists():
@@ -315,54 +287,3 @@ class PromptManager:
         """프롬프트가 사용자에 의해 수정되었는지 확인"""
         return prompt_key in self.user_prompts
 
-
-# 테스트 코드
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.DEBUG)
-
-    print("\n=== Testing PromptManager ===\n")
-
-    # PromptManager 생성
-    pm = PromptManager()
-
-    # 1. 프롬프트 목록 확인
-    print("1. Available prompts:")
-    for key in pm.get_prompt_keys():
-        info = pm.get_prompt_info(key)
-        print(f"   - {key}: {info['name']} (temp={info['temperature']})")
-
-    # 2. 문법 검사 프롬프트 생성
-    print("\n2. Testing grammar_check prompt...")
-    text = "I are student and you is teacher."
-    messages = pm.get_messages("grammar_check", text)
-    print(f"   Generated {len(messages)} messages:")
-    for msg in messages:
-        print(f"   [{msg['role']}]: {msg['content'][:50]}...")
-
-    # 3. 재작성 프롬프트 (instruction 포함)
-    print("\n3. Testing rewrite prompt with instruction...")
-    text = "The cat sat on the mat."
-    instruction = "Make it more dramatic and exciting"
-    messages = pm.get_messages("rewrite", text, instruction)
-    print(f"   Generated {len(messages)} messages")
-    user_content = messages[0]['content'] if messages else ""
-    print(f"   User message includes text: {text in user_content}")
-
-    # 4. Temperature 확인
-    print("\n4. Testing temperature values...")
-    print(f"   grammar_check: {pm.get_temperature('grammar_check')}")
-    print(f"   rewrite: {pm.get_temperature('rewrite')}")
-    print(f"   summarize: {pm.get_temperature('summarize')}")
-
-    # 5. 커스텀 프롬프트 추가
-    print("\n5. Testing custom prompt addition...")
-    pm.add_prompt(
-        "test_custom",
-        "Test Custom",
-        "<|im_start|>system\nTest system message\n<|im_end|>\n<|im_start|>user\n{{text}}\n<|im_end|>",
-        temperature=0.5
-    )
-    assert "test_custom" in pm.get_prompt_keys()
-    print("   [OK] Custom prompt added")
-
-    print("\n[OK] All PromptManager tests passed!")

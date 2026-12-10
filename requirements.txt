@@ -4,9 +4,5 @@
 # GUI Framework
 PySide6>=6.6.0
 
-# Input/Clipboard Handling
-pynput>=1.7.6
-pyperclip>=1.8.2
-
 # HTTP Client
 httpx>=0.25.0

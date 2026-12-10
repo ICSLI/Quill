@@ -35,7 +35,7 @@ class UiQualityTests(unittest.TestCase):
             patched = patch.object(QMessageBox, method, return_value=QMessageBox.StandardButton.Ok)
             patched.start()
             self.addCleanup(patched.stop)
-        self.window = SettingsWindow(self.config, self.config.crypto, self.prompts)
+        self.window = SettingsWindow(self.config, self.prompts)
         self.addCleanup(self.window.close)
 
     def test_invalid_hotkey_leaves_config_and_prompts_unchanged(self):
@@ -70,10 +70,20 @@ class UiQualityTests(unittest.TestCase):
         self.assertFalse(self.prompts.user_prompts_path.exists())
 
     def test_invalid_prompt_blocks_switch(self):
-        self.window.prompt_temp_edit.setText("NaN")
+        self.window.prompt_name_edit.setText("   ")
         self.window.prompt_combo.setCurrentIndex(1)
         self.assertEqual(self.window.prompt_combo.currentIndex(), 0)
-        self.assertEqual(self.window.prompt_temp_edit.text(), "NaN")
+        self.assertEqual(self.window.prompt_name_edit.text(), "   ")
+
+    def test_timeout_and_plain_text_editors_in_settings(self):
+        from PySide6.QtWidgets import QPlainTextEdit
+        self.assertIsInstance(self.window.input_additional_params, QPlainTextEdit)
+        self.assertIsInstance(self.window.prompt_template_edit, QPlainTextEdit)
+        self.assertEqual(self.window.input_timeout.value(), 30)
+        self.window.input_timeout.setValue(90)
+        self.window._on_save()
+        self.assertEqual(self.window.result(), 1)
+        self.assertEqual(self.config.get("api.timeout"), 90)
 
     def test_invalid_chatml_blocks_save_before_any_change(self):
         before = self.config.get_all()
@@ -111,12 +121,12 @@ class UiQualityTests(unittest.TestCase):
         self.prompts.update_prompt("grammar_check", name="Changed")
         self.prompts.save()
         self.window.close()
-        self.window = SettingsWindow(self.config, self.config.crypto, self.prompts)
+        self.window = SettingsWindow(self.config, self.prompts)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
             self.window._on_reset_prompt()
         self.assertEqual(self.prompts.prompts["grammar_check"]["name"], "Changed")
         self.window.reject()
-        self.window = SettingsWindow(self.config, self.config.crypto, self.prompts)
+        self.window = SettingsWindow(self.config, self.prompts)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
             self.window._on_reset_prompt()
         self.window._on_save()
@@ -160,6 +170,12 @@ class UiQualityTests(unittest.TestCase):
             self.addCleanup(tray.hide)
             self.assertEqual(tray.action_pause.text(), "Resume")
             self.assertIs(tray.tray_icon.parent(), tray)
+            self.assertFalse(tray.action_cancel.isVisible())
+            tray.set_busy(True)
+            self.assertTrue(tray.action_cancel.isVisible())
+            self.assertTrue(tray.action_cancel.isEnabled())
+            tray.set_busy(False)
+            self.assertFalse(tray.action_cancel.isVisible())
 
     def test_saved_prompt_names_update_buttons_without_changing_actions(self):
         window = PopupWindow()
@@ -187,7 +203,7 @@ class UiQualityTests(unittest.TestCase):
         self.assertEqual(window.preview_label.text(), "Selected text")
         self.assertEqual(window.char_count_label.text(), f"{len(selected)} characters")
         self.assertTrue(window._preview_timer.isActive())
-        self.assertEqual(window._preview_timer.interval(), 250)
+        self.assertEqual(window._preview_timer.interval(), 0)
         events = []
         window.action_requested.connect(lambda *args: events.append(args))
         QTest.keyClicks(window.prompt_input, "Keep the tone")

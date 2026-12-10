@@ -12,7 +12,10 @@ from unittest.mock import patch
 
 import httpx
 
-from core.ai_provider import APIProviderError, OAICompatibleProvider, validate_api_url
+from core.ai_provider import (
+    APIProviderError, MAX_RESPONSE_BYTES, OAICompatibleProvider,
+    RequestCancelledError, _build_timeout, validate_api_url,
+)
 from core.chatml_parser import ChatMLParser
 from core.config_manager import ConfigManager
 from core.crypto_manager import CryptoManager
@@ -165,6 +168,33 @@ class ConfigTests(unittest.TestCase):
     def test_invalid_additional_parameters_rejected(self):
         with self.assertRaises(ValueError):
             self.config.save({"api": {"additional_params": []}})
+
+    def test_get_returns_defensive_copy_and_replace_all_validates(self):
+        self.config.create_default_config()
+        params = self.config.get("api.additional_params")
+        params["top_p"] = 0.5
+        self.assertEqual(self.config.get("api.additional_params"), {})
+        snapshot = self.config.get_all()
+        self.config.set("api.model", "other")
+        self.config.replace_all(snapshot)
+        self.assertEqual(self.config.get("api.model"), snapshot["api"]["model"])
+        with self.assertRaises(ValueError):
+            self.config.replace_all({"api": {"timeout": 1}})
+
+    def test_timeout_validation_and_legacy_keys_tolerance(self):
+        self.config.create_default_config()
+        self.assertEqual(self.config.get("api.timeout"), 30)
+        for bad in (0, 4, 301, True, "30", float("nan")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.config.save({"api": {"base_url": "http://localhost/v1", "model": "m", "timeout": bad}})
+        # Legacy config files containing hotkey.enabled and ui.theme still load cleanly.
+        self.config.save({
+            "version": "1.0.0",
+            "api": {"base_url": "http://localhost/v1", "model": "m", "timeout": 45},
+            "hotkey": {"key": "<ctrl>+<space>", "quick_key": "", "enabled": True},
+            "ui": {"theme": "dark"},
+        })
+        self.assertEqual(self.config.load()["api"]["timeout"], 45)
 
 
 class PromptTests(unittest.TestCase):
@@ -385,8 +415,50 @@ class ProviderTests(unittest.TestCase):
     def test_timeout_is_actionable(self):
         def timeout(request):
             raise httpx.ReadTimeout("timed out", request=request)
-        with self.assertRaisesRegex(RuntimeError, "timeout"):
+        with self.assertRaisesRegex(APIProviderError, "timed out") as captured:
             self.make_provider(timeout).complete([])
+        self.assertTrue(captured.exception.timed_out)
+        self.assertEqual(captured.exception.status_code, 0)
+
+    def test_temperature_none_is_omitted_from_payload(self):
+        captured = []
+        def handler(request):
+            captured.append(json.loads(request.content))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+        provider = self.make_provider(handler)
+        provider.complete([], temperature=None)
+        provider.complete([], temperature=0.7, additional_params={"temperature": None})
+        self.assertEqual(len(captured), 2)
+        self.assertNotIn("temperature", captured[0])
+        self.assertNotIn("temperature", captured[1])
+
+    def test_oversized_response_is_rejected(self):
+        body = b"x" * (MAX_RESPONSE_BYTES + 1)
+        provider = self.make_provider(lambda request: httpx.Response(200, content=body))
+        with self.assertRaisesRegex(APIProviderError, "too large"):
+            provider.complete([])
+
+    def test_cancel_active_aborts_inflight_request_and_allows_next_request(self):
+        provider = OAICompatibleProvider()
+        self.addCleanup(provider.close)
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            if len(calls) == 1:
+                self.assertTrue(provider.cancel_active())
+                return httpx.Response(200, json={"choices": [{"message": {"content": "late"}}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "fresh"}}]})
+
+        client_type = httpx.Client
+        with patch("core.ai_provider.httpx.Client", side_effect=lambda **kwargs: client_type(
+            **kwargs, transport=httpx.MockTransport(handler)
+        )):
+            provider.configure("https://example.test/v1", "key", "model")
+            with self.assertRaises(RequestCancelledError) as captured:
+                provider.complete([])
+            self.assertTrue(captured.exception.cancelled)
+            self.assertEqual(provider.complete([]), "fresh")
 
     def test_close_clears_configured_state_and_is_idempotent(self):
         provider = self.make_provider(lambda request: httpx.Response(200))
@@ -419,8 +491,13 @@ class ProviderTests(unittest.TestCase):
             **kwargs, transport=httpx.MockTransport(lambda request: self.fail("No request expected"))
         )):
             provider.configure("https://example.test/v1", "synthetic-key", "first-model")
+            # Changing only model reuses the existing HTTP connection pool.
+            first_client = provider.client
+            provider.configure("https://example.test/v1", "synthetic-key", "second-model")
+            self.assertIs(provider.client, first_client)
+            self.assertEqual(provider.model, "second-model")
+
             for base_url, key, model in (
-                ("https://example.test/v1", "synthetic-key", "second-model"),
                 ("https://example.test/v1", "new-synthetic-key", "second-model"),
                 ("https://other.test/v1", "new-synthetic-key", "second-model"),
             ):
@@ -443,11 +520,10 @@ class ProviderTests(unittest.TestCase):
             self.assertIsNot(provider.client, previous)
             self.assertTrue(provider.is_configured())
             previous = provider.client
-            provider.timeout = 5.0
-            provider.configure(base_url, key, model)
+            provider.configure(base_url, key, model, timeout=15.0)
             self.assertIsNot(provider.client, previous)
             self.assertTrue(previous.is_closed)
-            self.assertEqual(provider.client.timeout, httpx.Timeout(5.0))
+            self.assertEqual(provider.client.timeout, _build_timeout(15.0))
 
     def test_invalid_new_config_preserves_working_client(self):
         provider = self.make_provider(lambda request: httpx.Response(200))

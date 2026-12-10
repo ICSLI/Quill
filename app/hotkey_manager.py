@@ -3,49 +3,38 @@
 import logging
 
 from PySide6.QtCore import QObject, Signal
-from pynput import keyboard
-from pynput.mouse import Controller as MouseController
-from app.windows_hotkeys import WindowsHotkeys, shortcut_spec
+from app.windows_hotkeys import (
+    MOD_ALT, MOD_CONTROL, MOD_SHIFT,
+    WindowsHotkeys, parse_chord, shortcut_spec,
+)
 from core.diagnostics import record
 
 
 logger = logging.getLogger(__name__)
-_MODIFIERS = {keyboard.Key.ctrl, keyboard.Key.alt, keyboard.Key.shift, keyboard.Key.cmd}
-_RESERVED = [
-    frozenset(keyboard.HotKey.parse('<alt>+<f4>')),
-    frozenset(keyboard.HotKey.parse('<ctrl>+<alt>+<delete>')),
-    frozenset(keyboard.HotKey.parse('<ctrl>+<shift>+<esc>')),
-]
+_RESERVED_SPECS = frozenset({
+    (MOD_ALT, 0x73),                  # Alt+F4
+    (MOD_CONTROL | MOD_ALT, 0x2E),    # Ctrl+Alt+Delete
+    (MOD_CONTROL | MOD_SHIFT, 0x1B),  # Ctrl+Shift+Esc
+})
 # RegisterHotKey also intercepts the synthetic copy/paste used by TextWorker.
 # Compare Windows specifications so numeric aliases and keyboard layouts agree.
-_CLIPBOARD_SHORTCUTS = {(2, ord('C')), (2, ord('V'))}
+_CLIPBOARD_SHORTCUTS = frozenset({(MOD_CONTROL, ord('C')), (MOD_CONTROL, ord('V'))})
 
 
 def _parse_hotkey(value):
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError('A main shortcut is required.')
-    try:
-        keys = keyboard.HotKey.parse(value)
-    except (ValueError, TypeError) as exc:
-        raise ValueError('Invalid shortcut: ' + value) from exc
-    chord = frozenset(keys)
-    if len(chord) != len(keys):
-        raise ValueError('A shortcut cannot contain the same key twice.')
-    if not chord.intersection(_MODIFIERS) or len(chord.difference(_MODIFIERS)) != 1:
-        raise ValueError('Use at least one modifier and exactly one other key.')
-    if chord in _RESERVED:
+    chord = parse_chord(value)
+    spec = shortcut_spec(chord)
+    if spec in _RESERVED_SPECS:
         raise ValueError('This shortcut is reserved by Windows.')
-    return chord
+    return chord, spec
 
 
 def validate_hotkeys(hotkey: str, quick_hotkey: str = ''):
     """Validate both shortcut strings without changing a running listener."""
-    main = _parse_hotkey(hotkey)
+    _, main_spec = _parse_hotkey(hotkey)
     if not isinstance(quick_hotkey, str):
         raise ValueError('The quick shortcut must be text.')
-    quick = _parse_hotkey(quick_hotkey) if quick_hotkey else None
-    main_spec = shortcut_spec(main)
-    quick_spec = shortcut_spec(quick) if quick else None
+    quick_spec = _parse_hotkey(quick_hotkey)[1] if quick_hotkey else None
     if main_spec in _CLIPBOARD_SHORTCUTS or quick_spec in _CLIPBOARD_SHORTCUTS:
         raise ValueError('Ctrl+C and Ctrl+V are used by Quill to copy and replace text. Choose another shortcut.')
     if main_spec == quick_spec:
@@ -53,8 +42,8 @@ def validate_hotkeys(hotkey: str, quick_hotkey: str = ''):
 
 
 class HotkeyManager(QObject):
-    hotkey_pressed = Signal(int, int)
-    quick_hotkey_pressed = Signal(int, int)
+    hotkey_pressed = Signal()
+    quick_hotkey_pressed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -62,15 +51,14 @@ class HotkeyManager(QObject):
         self.hotkey = '<ctrl>+<space>'
         self.quick_hotkey = ''
         self.is_active = True
-        self.mouse = MouseController()
 
     def start(self, hotkey=None, quick_hotkey=None):
         main = self.hotkey if hotkey is None else hotkey
         quick = self.quick_hotkey if quick_hotkey is None else quick_hotkey
         validate_hotkeys(main, quick)
-        bindings = {_parse_hotkey(main): self._on_hotkey_activated}
+        bindings = {parse_chord(main): self._on_hotkey_activated}
         if quick:
-            bindings[_parse_hotkey(quick)] = self._on_quick_hotkey_activated
+            bindings[parse_chord(quick)] = self._on_quick_hotkey_activated
         if self.is_active:
             listener = self.listener or WindowsHotkeys()
             listener.set_bindings(bindings)
@@ -102,7 +90,7 @@ class HotkeyManager(QObject):
     def _on_hotkey_activated(self):
         if self.is_active:
             try:
-                self.hotkey_pressed.emit(*self.mouse.position)
+                self.hotkey_pressed.emit()
             except Exception:
                 record('hotkey.callback_failed')
                 logger.exception('Error in main hotkey callback')
@@ -110,7 +98,7 @@ class HotkeyManager(QObject):
     def _on_quick_hotkey_activated(self):
         if self.is_active:
             try:
-                self.quick_hotkey_pressed.emit(*self.mouse.position)
+                self.quick_hotkey_pressed.emit()
             except Exception:
                 record('quick_hotkey.callback_failed')
                 logger.exception('Error in quick hotkey callback')
