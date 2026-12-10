@@ -6,14 +6,13 @@ Inspired by [WritingTools](https://github.com/theJayTea/WritingTools), Quill sup
 
 ## 📥 Download
 
-- [Latest stable release](https://github.com/ICSLI/Quill/releases/latest)
-- [Quill v1.0.15 pre-release](https://github.com/ICSLI/Quill/releases/tag/v1.0.15) — adds configurable API timeouts, instant request cancellation, Windows Clipboard History exclusion, and removes `pynput`/`pyperclip` dependencies.
+- [Latest release (Quill v1.0.15)](https://github.com/ICSLI/Quill/releases/latest) — adds configurable API timeouts, instant request cancellation, Windows Clipboard History exclusion, and removes `pynput`/`pyperclip` dependencies.
 
 Requirements: **Windows 10/11** and access to a compatible API or running local model server.
 
 The instructions below describe v1.0.15. Check the release notes for changes available in each download.
 
-1. Download the Windows ZIP attached to the chosen release, such as `Quill-v1.0.15-windows.zip`.
+1. Download `Quill-v1.0.15-windows.zip` from the latest release.
 2. Extract the entire archive to a writable folder.
 3. Run `Quill.exe`. Keep `_internal` beside it; the executable is not a standalone file.
 
